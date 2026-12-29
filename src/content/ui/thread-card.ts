@@ -18,6 +18,7 @@ export interface ThreadCardCallbacks {
   onRevealHiddenTurns: () => void;
   onClose: () => void;
   onOpenUnanchored: (threadId: string) => void;
+  onCustomSizeChange: (size: { width: number; height: number } | null) => void;
   getRangeForThread: (threadId: string) => Range | null;
   isBusy: () => boolean;
 }
@@ -31,6 +32,8 @@ const CARD_MARGIN = 14;
  */
 export class ThreadCard {
   private readonly cardEl: HTMLElement;
+  private readonly headerEl: HTMLDivElement;
+  private readonly resizeHandleEl: HTMLDivElement;
   private readonly quoteEl: HTMLDivElement;
   private readonly statusPillEl: HTMLSpanElement;
   private readonly jumpBtnEl: HTMLButtonElement;
@@ -52,6 +55,21 @@ export class ThreadCard {
   private activeThread: InlineThread | null = null;
   private activeDraft: DraftContext | null = null;
   private isStreaming = false;
+  private manualPosition = false;
+  private dragState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startLeft: number;
+    startTop: number;
+  } | null = null;
+  private resizeState: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startW: number;
+    startH: number;
+  } | null = null;
   private unanchoredMenuOpen = false;
   private repositionRaf: number | null = null;
   private attachedScroller: HTMLElement | null = null;
@@ -109,8 +127,11 @@ export class ThreadCard {
         </div>
         <div class="git-footer-note">Enter to send · Shift+Enter for newline</div>
       </div>
+      <div class="git-resize-handle" title="Drag to resize"></div>
     `;
 
+    this.headerEl = this.cardEl.querySelector('.git-card-header')!;
+    this.resizeHandleEl = this.cardEl.querySelector('.git-resize-handle')!;
     this.quoteEl = this.cardEl.querySelector('.git-card-quote')!;
     this.statusPillEl = this.cardEl.querySelector('.git-status-pill')!;
     this.jumpBtnEl = this.cardEl.querySelector('.git-jump-btn')!;
@@ -156,6 +177,7 @@ export class ThreadCard {
     this.activeThread = null;
     this.activeDraft = draft;
     this.isStreaming = false;
+    this.manualPosition = false;
 
     this.quoteEl.textContent = `"${normalizeQuoteExcerpt(draft.quoteText, 120)}"`;
     this.statusPillEl.textContent = 'New inline question';
@@ -179,6 +201,7 @@ export class ThreadCard {
   openThread(thread: InlineThread, focusInput = false): void {
     this.activeDraft = null;
     this.activeThread = thread;
+    this.manualPosition = false;
     this.closeMenu();
     this.renderThread();
     this.cardEl.classList.remove('git-hidden');
@@ -435,8 +458,23 @@ export class ThreadCard {
     });
   }
 
+  /** Apply (or clear, when null) a user-dragged card size. */
+  setCustomSize(size: { width: number; height: number } | null): void {
+    if (size) {
+      this.cardEl.style.width = `${size.width}px`;
+      this.cardEl.style.height = `${size.height}px`;
+    } else {
+      this.cardEl.style.width = '';
+      this.cardEl.style.height = '';
+    }
+  }
+
   private positionCard(): void {
     if (!this.isOpen()) return;
+    if (this.manualPosition) {
+      this.clampToViewport();
+      return;
+    }
 
     const range = this.getAnchorRange();
     const cardRect = this.cardEl.getBoundingClientRect();
@@ -499,6 +537,14 @@ export class ThreadCard {
     this.cardEl.style.top = `${Math.round(top)}px`;
   }
 
+  private clampToViewport(): void {
+    const rect = this.cardEl.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, window.innerWidth - 80));
+    const top = Math.max(8, Math.min(rect.top, window.innerHeight - 60));
+    if (left !== rect.left) this.cardEl.style.left = `${left}px`;
+    if (top !== rect.top) this.cardEl.style.top = `${top}px`;
+  }
+
   private toggleMenu(): void {
     const opening = this.menuEl.classList.contains('git-hidden');
     this.menuEl.classList.toggle('git-hidden', !opening);
@@ -550,6 +596,82 @@ export class ThreadCard {
   }
 
   private bindEvents(): void {
+    this.headerEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || (e.target as Element).closest('button')) return;
+      const rect = this.cardEl.getBoundingClientRect();
+      this.dragState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startLeft: rect.left,
+        startTop: rect.top,
+      };
+      this.manualPosition = true;
+      this.headerEl.setPointerCapture(e.pointerId);
+    });
+
+    this.headerEl.addEventListener('pointermove', (e) => {
+      if (!this.dragState || e.pointerId !== this.dragState.pointerId) return;
+      const left = Math.max(
+        8,
+        Math.min(this.dragState.startLeft + e.clientX - this.dragState.startX, window.innerWidth - 80),
+      );
+      const top = Math.max(
+        8,
+        Math.min(this.dragState.startTop + e.clientY - this.dragState.startY, window.innerHeight - 60),
+      );
+      this.cardEl.style.left = `${left}px`;
+      this.cardEl.style.top = `${top}px`;
+    });
+
+    const endDrag = (e: PointerEvent): void => {
+      if (this.dragState && e.pointerId === this.dragState.pointerId) {
+        this.dragState = null;
+      }
+    };
+    this.headerEl.addEventListener('pointerup', endDrag);
+    this.headerEl.addEventListener('pointercancel', endDrag);
+
+    this.resizeHandleEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation();
+      const rect = this.cardEl.getBoundingClientRect();
+      this.resizeState = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        startW: rect.width,
+        startH: rect.height,
+      };
+      this.resizeHandleEl.setPointerCapture(e.pointerId);
+    });
+
+    this.resizeHandleEl.addEventListener('pointermove', (e) => {
+      if (!this.resizeState || e.pointerId !== this.resizeState.pointerId) return;
+      const width = Math.max(
+        280,
+        Math.min(this.resizeState.startW + e.clientX - this.resizeState.startX, Math.min(720, window.innerWidth - 24)),
+      );
+      const height = Math.max(
+        200,
+        Math.min(this.resizeState.startH + e.clientY - this.resizeState.startY, window.innerHeight - 24),
+      );
+      this.cardEl.style.width = `${Math.round(width)}px`;
+      this.cardEl.style.height = `${Math.round(height)}px`;
+    });
+
+    const endResize = (e: PointerEvent): void => {
+      if (!this.resizeState || e.pointerId !== this.resizeState.pointerId) return;
+      const rect = this.cardEl.getBoundingClientRect();
+      this.resizeState = null;
+      this.callbacks.onCustomSizeChange({
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      });
+    };
+    this.resizeHandleEl.addEventListener('pointerup', endResize);
+    this.resizeHandleEl.addEventListener('pointercancel', endResize);
+
     this.closeBtnEl.addEventListener('click', () => this.close());
 
     this.menuBtnEl.addEventListener('click', (e) => {

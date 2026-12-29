@@ -109,9 +109,13 @@ class GeminiInlineController {
         this.highlighter.setActiveThread(threadId);
         this.threadCard.openThread(thread, false);
       },
+      onCustomSizeChange: (size) => {
+        void saveSettings({ customSize: size });
+      },
       getRangeForThread: (threadId) => this.highlighter.getRange(threadId),
       isBusy: () => this.transport.isBusy(),
     });
+    this.threadCard.setCustomSize(this.settings.customSize);
 
     onSettingsChanged((next) => this.applySettings(next));
     this.bindRuntimeMessages();
@@ -132,6 +136,7 @@ class GeminiInlineController {
     this.shadowHost.setFontSize(next.fontSize);
     this.shadowHost.setThemePreference(next.theme);
     this.shadowHost.setCardWidth(next.cardWidth);
+    this.threadCard.setCustomSize(next.customSize);
     this.highlighter.setRevealHidden(next.revealHiddenTurns);
     this.highlighter.setEnabled(next.enabled);
     this.selectionPill.setEnabled(next.enabled);

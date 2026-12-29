@@ -12,6 +12,7 @@ describe('settings defaults', () => {
     expect(settings.fontSize).toBe('medium');
     expect(settings.theme).toBe('auto');
     expect(settings.cardWidth).toBe('compact');
+    expect(settings.customSize).toBeNull();
   });
 });
 

@@ -164,6 +164,36 @@ const SHADOW_STYLES = `
   padding: 10px 12px;
   background: var(--git-surface);
   border-bottom: 1px solid var(--git-border);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.git-card-header:active {
+  cursor: grabbing;
+}
+
+.git-resize-handle {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 20px;
+  height: 20px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 5;
+}
+
+.git-resize-handle::after {
+  content: '';
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--git-text-muted);
+  border-bottom: 2px solid var(--git-text-muted);
+  opacity: 0.55;
 }
 
 .git-card-quote-wrap {
@@ -755,6 +785,7 @@ export class ShadowHost {
     fontSize: 'medium',
     theme: 'auto',
     cardWidth: 'compact',
+    customSize: null,
   };
   private formatWrapEl: HTMLDivElement | null = null;
   private formatPanelEl: HTMLDivElement | null = null;
@@ -874,7 +905,10 @@ export class ShadowHost {
         const patch = { [setting]: btn.dataset.value } as Partial<DisplaySettings>;
         if (setting === 'fontSize') this.setFontSize(patch.fontSize!);
         else if (setting === 'theme') this.setThemePreference(patch.theme!);
-        else if (setting === 'cardWidth') this.setCardWidth(patch.cardWidth!);
+        else if (setting === 'cardWidth') {
+          patch.customSize = null;
+          this.setCardWidth(patch.cardWidth!);
+        }
         this.onDisplayChange?.(patch);
       });
     });

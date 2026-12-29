@@ -59,6 +59,8 @@ export interface DisplaySettings {
   fontSize: FontSizePreference;
   theme: ThemePreference;
   cardWidth: CardWidthPreference;
+  /** User-dragged card size; overrides cardWidth when set. */
+  customSize: { width: number; height: number } | null;
 }
 
 export interface ExtensionSettings extends DisplaySettings {

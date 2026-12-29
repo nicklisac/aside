@@ -22,6 +22,7 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   fontSize: 'medium',
   theme: 'auto',
   cardWidth: 'compact',
+  customSize: null,
 };
 
 function hasChromeStorage(): boolean {
