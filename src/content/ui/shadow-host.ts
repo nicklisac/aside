@@ -1,3 +1,10 @@
+import type {
+  CardWidthPreference,
+  DisplaySettings,
+  FontSizePreference,
+  ThemePreference,
+} from '../../shared/types';
+
 const HOST_ID = 'aside-host';
 
 export type ThemeMode = 'light' | 'dark';
@@ -609,6 +616,126 @@ const SHADOW_STYLES = `
   color: var(--git-text-muted);
 }
 
+/* Display preferences: font size + card width */
+.git-root[data-card-width="wide"] .git-card {
+  width: 430px;
+}
+
+.git-root[data-font-size="small"] .git-msg-model,
+.git-root[data-font-size="small"] .git-msg-user,
+.git-root[data-font-size="small"] .git-textarea {
+  font-size: 12.5px;
+}
+.git-root[data-font-size="small"] .git-card-quote { font-size: 11.5px; }
+.git-root[data-font-size="small"] .git-pill { font-size: 12px; }
+.git-root[data-font-size="small"] .git-footer-note,
+.git-root[data-font-size="small"] .git-empty-hint { font-size: 11.5px; }
+.git-root[data-font-size="small"] .git-msg-model code { font-size: 11.5px; }
+
+.git-root[data-font-size="large"] .git-msg-model,
+.git-root[data-font-size="large"] .git-msg-user,
+.git-root[data-font-size="large"] .git-textarea {
+  font-size: 14.5px;
+}
+.git-root[data-font-size="large"] .git-card-quote { font-size: 13px; }
+.git-root[data-font-size="large"] .git-pill { font-size: 13.5px; }
+.git-root[data-font-size="large"] .git-footer-note,
+.git-root[data-font-size="large"] .git-empty-hint { font-size: 12.5px; }
+.git-root[data-font-size="large"] .git-msg-model code { font-size: 13px; }
+
+.git-root[data-font-size="xlarge"] .git-msg-model,
+.git-root[data-font-size="xlarge"] .git-msg-user,
+.git-root[data-font-size="xlarge"] .git-textarea {
+  font-size: 16.5px;
+}
+.git-root[data-font-size="xlarge"] .git-card-quote { font-size: 14.5px; }
+.git-root[data-font-size="xlarge"] .git-pill { font-size: 15px; }
+.git-root[data-font-size="xlarge"] .git-footer-note,
+.git-root[data-font-size="xlarge"] .git-empty-hint { font-size: 13.5px; }
+.git-root[data-font-size="xlarge"] .git-msg-model code { font-size: 14.5px; }
+
+/* Formatting panel (bottom-left 'Aa' button) */
+.git-format-wrap {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  pointer-events: auto;
+  z-index: 2147483640;
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.git-format-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 1px solid var(--git-border);
+  background: var(--git-bg);
+  color: var(--git-text);
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--git-shadow);
+}
+
+.git-format-btn:hover {
+  border-color: var(--git-accent);
+  color: var(--git-accent);
+}
+
+.git-format-panel {
+  width: 248px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--git-border);
+  background: var(--git-bg);
+  box-shadow: var(--git-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.git-format-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--git-text-muted);
+  margin-bottom: 6px;
+}
+
+.git-format-options {
+  display: flex;
+  gap: 4px;
+}
+
+.git-format-options button {
+  flex: 1;
+  padding: 6px 4px;
+  border-radius: 7px;
+  border: 1px solid var(--git-border);
+  background: var(--git-surface);
+  color: var(--git-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.git-format-options button:hover {
+  border-color: var(--git-accent);
+}
+
+.git-format-options button.selected {
+  background: var(--git-accent);
+  border-color: var(--git-accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
 .git-hidden {
   display: none !important;
 }
@@ -622,10 +749,23 @@ export class ShadowHost {
   private themeObserver: MutationObserver | null = null;
   private mediaQuery: MediaQueryList | null = null;
   private onThemeChange: ((theme: ThemeMode) => void) | null = null;
+  private onDisplayChange: ((patch: Partial<DisplaySettings>) => void) | null = null;
   private currentTheme: ThemeMode = 'light';
+  private display: DisplaySettings = {
+    fontSize: 'medium',
+    theme: 'auto',
+    cardWidth: 'compact',
+  };
+  private formatWrapEl: HTMLDivElement | null = null;
+  private formatPanelEl: HTMLDivElement | null = null;
+  private formatBtnEl: HTMLButtonElement | null = null;
 
-  constructor(onThemeChange?: (theme: ThemeMode) => void) {
+  constructor(
+    onThemeChange?: (theme: ThemeMode) => void,
+    onDisplayChange?: (patch: Partial<DisplaySettings>) => void,
+  ) {
     this.onThemeChange = onThemeChange ?? null;
+    this.onDisplayChange = onDisplayChange ?? null;
 
     const existing = document.getElementById(HOST_ID) as HTMLDivElement | null;
     if (existing) {
@@ -644,6 +784,8 @@ export class ShadowHost {
     this.rootEl.className = 'git-root';
     this.shadow.appendChild(this.rootEl);
 
+    this.buildFormatPanel();
+
     (document.body ?? document.documentElement).appendChild(this.hostEl);
 
     this.syncTheme();
@@ -655,13 +797,113 @@ export class ShadowHost {
   }
 
   syncTheme(): void {
-    const next = detectGeminiTheme();
+    const next =
+      this.display.theme === 'auto' ? detectGeminiTheme() : this.display.theme;
     if (next !== this.currentTheme || !this.rootEl.dataset.theme) {
       this.currentTheme = next;
       this.rootEl.dataset.theme = next;
       this.onThemeChange?.(next);
     }
   }
+
+  setFontSize(fontSize: FontSizePreference): void {
+    this.display.fontSize = fontSize;
+    this.rootEl.dataset.fontSize = fontSize;
+    this.refreshDisplayControls();
+  }
+
+  setThemePreference(theme: ThemePreference): void {
+    this.display.theme = theme;
+    this.syncTheme();
+    this.refreshDisplayControls();
+  }
+
+  setCardWidth(cardWidth: CardWidthPreference): void {
+    this.display.cardWidth = cardWidth;
+    this.rootEl.dataset.cardWidth = cardWidth;
+    this.refreshDisplayControls();
+  }
+
+  private buildFormatPanel(): void {
+    const wrap = document.createElement('div');
+    wrap.className = 'git-format-wrap';
+    wrap.innerHTML = `
+      <button type="button" class="git-format-btn" title="Aside formatting" aria-haspopup="dialog" aria-expanded="false">Aa</button>
+      <div class="git-format-panel git-hidden" role="dialog" aria-label="Aside formatting">
+        <div>
+          <div class="git-format-label">Text size</div>
+          <div class="git-format-options" data-setting="fontSize">
+            <button type="button" data-value="small">Small</button>
+            <button type="button" data-value="medium">Medium</button>
+            <button type="button" data-value="large">Large</button>
+            <button type="button" data-value="xlarge">XL</button>
+          </div>
+        </div>
+        <div>
+          <div class="git-format-label">Theme</div>
+          <div class="git-format-options" data-setting="theme">
+            <button type="button" data-value="auto">Auto</button>
+            <button type="button" data-value="light">Light</button>
+            <button type="button" data-value="dark">Dark</button>
+          </div>
+        </div>
+        <div>
+          <div class="git-format-label">Card width</div>
+          <div class="git-format-options" data-setting="cardWidth">
+            <button type="button" data-value="compact">Compact</button>
+            <button type="button" data-value="wide">Wide</button>
+          </div>
+        </div>
+      </div>`;
+    this.rootEl.appendChild(wrap);
+    this.formatWrapEl = wrap;
+    this.formatBtnEl = wrap.querySelector('.git-format-btn')!;
+    this.formatPanelEl = wrap.querySelector('.git-format-panel')!;
+
+    this.formatBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opening = this.formatPanelEl!.classList.contains('git-hidden');
+      this.formatPanelEl!.classList.toggle('git-hidden', !opening);
+      this.formatBtnEl!.setAttribute('aria-expanded', String(opening));
+    });
+
+    wrap.querySelectorAll<HTMLButtonElement>('.git-format-options button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const setting = btn.closest<HTMLElement>('.git-format-options')?.dataset.setting;
+        if (!setting) return;
+        const patch = { [setting]: btn.dataset.value } as Partial<DisplaySettings>;
+        if (setting === 'fontSize') this.setFontSize(patch.fontSize!);
+        else if (setting === 'theme') this.setThemePreference(patch.theme!);
+        else if (setting === 'cardWidth') this.setCardWidth(patch.cardWidth!);
+        this.onDisplayChange?.(patch);
+      });
+    });
+
+    document.addEventListener('click', this.handleFormatOutsideClick, true);
+    this.refreshDisplayControls();
+  }
+
+  private refreshDisplayControls(): void {
+    if (!this.formatPanelEl) return;
+    this.formatPanelEl.querySelectorAll<HTMLButtonElement>('.git-format-options button').forEach((btn) => {
+      const setting = btn.closest<HTMLElement>('.git-format-options')?.dataset.setting as
+        | keyof DisplaySettings
+        | undefined;
+      btn.classList.toggle('selected', Boolean(setting) && this.display[setting!] === btn.dataset.value);
+    });
+  }
+
+  private readonly handleFormatOutsideClick = (e: Event): void => {
+    if (
+      this.formatPanelEl &&
+      !this.formatPanelEl.classList.contains('git-hidden') &&
+      this.formatWrapEl &&
+      !e.composedPath().includes(this.formatWrapEl)
+    ) {
+      this.formatPanelEl.classList.add('git-hidden');
+      this.formatBtnEl?.setAttribute('aria-expanded', 'false');
+    }
+  };
 
   private watchTheme(): void {
     this.themeObserver = new MutationObserver(() => {
@@ -690,6 +932,7 @@ export class ShadowHost {
   };
 
   destroy(): void {
+    document.removeEventListener('click', this.handleFormatOutsideClick, true);
     this.themeObserver?.disconnect();
     this.mediaQuery?.removeEventListener?.('change', this.handleMediaChange);
     this.hostEl.remove();

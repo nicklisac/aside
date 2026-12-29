@@ -61,9 +61,17 @@ class GeminiInlineController {
     this.settings = await getSettings();
     selectors.setOverrides(this.settings.selectorOverrides);
 
-    this.shadowHost = new ShadowHost((theme) => {
-      this.highlighter.setTheme(theme);
-    });
+    this.shadowHost = new ShadowHost(
+      (theme) => {
+        this.highlighter.setTheme(theme);
+      },
+      (patch) => {
+        void saveSettings(patch).then((next) => this.applySettings(next));
+      },
+    );
+    this.shadowHost.setFontSize(this.settings.fontSize);
+    this.shadowHost.setThemePreference(this.settings.theme);
+    this.shadowHost.setCardWidth(this.settings.cardWidth);
     this.highlighter.setTheme(this.shadowHost.theme);
     this.highlighter.setRevealHidden(this.settings.revealHiddenTurns);
     this.highlighter.setEnabled(this.settings.enabled);
@@ -121,6 +129,9 @@ class GeminiInlineController {
   private applySettings(next: ExtensionSettings): void {
     this.settings = next;
     selectors.setOverrides(next.selectorOverrides);
+    this.shadowHost.setFontSize(next.fontSize);
+    this.shadowHost.setThemePreference(next.theme);
+    this.shadowHost.setCardWidth(next.cardWidth);
     this.highlighter.setRevealHidden(next.revealHiddenTurns);
     this.highlighter.setEnabled(next.enabled);
     this.selectionPill.setEnabled(next.enabled);

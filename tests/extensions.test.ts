@@ -3,8 +3,17 @@ import { sanitizeMirroredHtml } from '../src/content/inplace-transport';
 import { extractCleanSelectionText } from '../src/content/math-extract';
 import { extractChatIdFromUrl } from '../src/content/router';
 import { SelectorRegistry } from '../src/shared/selectors';
-import { pruneChatsMap } from '../src/shared/storage';
+import { getSettings, pruneChatsMap } from '../src/shared/storage';
 import type { ChatStorageEntry } from '../src/shared/types';
+
+describe('settings defaults', () => {
+  it('defaults display preferences to medium/auto/compact', async () => {
+    const settings = await getSettings();
+    expect(settings.fontSize).toBe('medium');
+    expect(settings.theme).toBe('auto');
+    expect(settings.cardWidth).toBe('compact');
+  });
+});
 
 describe('math extraction', () => {
   afterEach(() => {

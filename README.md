@@ -80,6 +80,9 @@ The extension popup (click the Aside icon) provides:
 
 - **Enable inline threads** — master toggle.
 - **Reveal hidden turns** — show the hidden Q&A turns in the feed with an amber bar.
+- **Display** — text size (Small/Medium/Large/XL), theme (Auto/Light/Dark), and
+  card width. The same controls live in the **Aa** formatting panel at the
+  bottom-left of the Gemini page.
 - **Aside instruction** — the suffix appended to each inline question, telling
   Gemini to answer concisely and stay off the main thread.
 - **Selector overrides** — hot-fix Gemini DOM selectors as JSON, without

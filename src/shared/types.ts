@@ -51,7 +51,17 @@ export interface InlineThread {
   unanchored: boolean;
 }
 
-export interface ExtensionSettings {
+export type FontSizePreference = 'small' | 'medium' | 'large' | 'xlarge';
+export type ThemePreference = 'auto' | 'light' | 'dark';
+export type CardWidthPreference = 'compact' | 'wide';
+
+export interface DisplaySettings {
+  fontSize: FontSizePreference;
+  theme: ThemePreference;
+  cardWidth: CardWidthPreference;
+}
+
+export interface ExtensionSettings extends DisplaySettings {
   enabled: boolean;
   revealHiddenTurns: boolean;
   asideInstruction: string;

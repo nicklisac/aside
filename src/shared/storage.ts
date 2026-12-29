@@ -19,6 +19,9 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   revealHiddenTurns: false,
   asideInstruction: DEFAULT_ASIDE_INSTRUCTION,
   selectorOverrides: {},
+  fontSize: 'medium',
+  theme: 'auto',
+  cardWidth: 'compact',
 };
 
 function hasChromeStorage(): boolean {
