@@ -318,6 +318,24 @@ class GeminiInlineController {
         }
       }
 
+      // Gemini's scroller renders turns lazily, so inline turns may not be
+      // in the DOM yet on refresh. Restore threads from stored records so
+      // they stay accessible (highlight or unanchored drawer); messages
+      // merge in when the turns render.
+      for (const [threadId, stored] of Object.entries(storedRecords)) {
+        if (this.threads.has(threadId)) continue;
+        if (deletedIds.has(threadId) || this.deletedSessionIds.has(threadId)) continue;
+        if (!stored.anchor) continue;
+        this.threads.set(threadId, {
+          id: threadId,
+          anchor: stored.anchor,
+          quoteExcerpt: stored.quoteExcerpt ?? stored.anchor.exact ?? '',
+          createdAt: stored.createdAt ?? Date.now(),
+          messages: [],
+          unanchored: false,
+        });
+      }
+
       const visibleResponses = selectors.getVisibleModelResponses();
       this.highlighter.reanchorAll(this.threads.values(), visibleResponses);
 

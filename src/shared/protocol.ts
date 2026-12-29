@@ -92,7 +92,16 @@ export function stripAsideSuffix(text: string): string {
  */
 export function parseInlinePrompt(rawText: string): ParsedInlinePrompt | null {
   const normalized = rawText.replace(/\r\n?/g, '\n').trim();
-  const match = INLINE_HEADER_RE.exec(normalized);
+  let match = INLINE_HEADER_RE.exec(normalized);
+  if (!match) {
+    // Gemini's history rendering may prefix the query with a "You said …"
+    // preview or duplicate the text. Fall back to locating the header
+    // anywhere in the extracted text.
+    const headerStart = normalized.search(/\[Inline #[a-z0-9]{4,12}\s*\|/i);
+    if (headerStart > 0) {
+      match = INLINE_HEADER_RE.exec(normalized.slice(headerStart));
+    }
+  }
   if (!match) {
     return null;
   }
