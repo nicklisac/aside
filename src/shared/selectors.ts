@@ -88,7 +88,16 @@ export const RESPONSE_MIRROR_EXCLUDE_SELECTORS = [
 export const HEALTH_REQUIRED_KEYS: SelectorKey[] = [
   'scrollContainer',
   'composer',
+];
+
+/** Advisory selectors reported in health details but not required for ok.
+ * `sendButton` only renders once the composer has text, so it is absent at
+ * idle; turn selectors may be absent before history renders. */
+export const HEALTH_ADVISORY_KEYS: SelectorKey[] = [
   'sendButton',
+  'turnContainer',
+  'userQuery',
+  'modelResponse',
 ];
 
 export class SelectorRegistry {
@@ -266,11 +275,14 @@ export class SelectorRegistry {
         missing.push(key);
       }
     }
+    for (const key of HEALTH_ADVISORY_KEYS) {
+      details[key] = Boolean(this.query(key));
+    }
 
     const ok = missing.length === 0;
     if (!ok) {
       console.warn(
-        '[GeminiInline] Selector health check missing targets:',
+        '[Aside] Selector health check missing targets:',
         missing,
         'Configure overrides in the extension popup.',
       );
