@@ -1,0 +1,546 @@
+import {
+  generateThreadId,
+  normalizeQuoteExcerpt,
+  parseInlinePrompt,
+} from '../shared/protocol';
+import { selectors } from '../shared/selectors';
+import {
+  DEFAULT_SETTINGS,
+  getChatThreads,
+  getSettings,
+  migrateChatThreads,
+  onSettingsChanged,
+  saveHealthStatus,
+  saveSettings,
+  saveThreadRecord,
+  updateThreadResolved,
+} from '../shared/storage';
+import type {
+  ExtensionSettings,
+  HealthStatus,
+  InlineMessage,
+  InlineThread,
+  InlineThreadRecord,
+  PopupMessage,
+  StatusResponse,
+} from '../shared/types';
+import { createTextQuoteSelector } from './anchor';
+import { Highlighter } from './highlighter';
+import { InPlaceTransport, sanitizeMirroredHtml } from './inplace-transport';
+import { GeminiRouter } from './router';
+import type { InlineTransport } from './transport';
+import { SelectionPill } from './ui/selection-pill';
+import { ShadowHost } from './ui/shadow-host';
+import { ThreadCard, type DraftContext } from './ui/thread-card';
+
+class GeminiInlineController {
+  private settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
+  private readonly threads = new Map<string, InlineThread>();
+  private readonly pendingUnsavedRecords: Record<string, InlineThreadRecord> = {};
+  private lastHealth: HealthStatus = {
+    ok: true,
+    checkedAt: Date.now(),
+    url: location.href,
+    missing: [],
+    details: {},
+  };
+
+  private readonly highlighter = new Highlighter();
+  private readonly transport: InlineTransport = new InPlaceTransport();
+  private readonly router = new GeminiRouter();
+  private shadowHost!: ShadowHost;
+  private selectionPill!: SelectionPill;
+  private threadCard!: ThreadCard;
+  private activeModelMsg: InlineMessage | null = null;
+  private hydrateInFlight = false;
+
+  async init(): Promise<void> {
+    this.settings = await getSettings();
+    selectors.setOverrides(this.settings.selectorOverrides);
+
+    this.shadowHost = new ShadowHost((theme) => {
+      this.highlighter.setTheme(theme);
+    });
+    this.highlighter.setTheme(this.shadowHost.theme);
+    this.highlighter.setRevealHidden(this.settings.revealHiddenTurns);
+    this.highlighter.setEnabled(this.settings.enabled);
+    this.highlighter.install((threadId) => {
+      const thread = this.threads.get(threadId);
+      if (!thread) return;
+      this.highlighter.setActiveThread(threadId);
+      this.threadCard.openThread(thread, false);
+    });
+
+    this.selectionPill = new SelectionPill(
+      this.shadowHost.rootEl,
+      (payload) => this.handleAskInlineSelection(payload),
+    );
+    this.selectionPill.setEnabled(this.settings.enabled);
+
+    this.threadCard = new ThreadCard(this.shadowHost.rootEl, {
+      onSendInitial: (draft, question) => void this.handleSendInitial(draft, question),
+      onSendFollowUp: (threadId, question) =>
+        void this.handleSendFollowUp(threadId, question),
+      onAbort: () => {
+        if (this.activeModelMsg) {
+          this.activeModelMsg.stopped = true;
+        }
+        this.transport.abortActive();
+      },
+      onToggleResolve: (threadId) => void this.handleToggleResolve(threadId),
+      onPromoteToMain: (threadId) => this.handlePromoteToMain(threadId),
+      onRetry: (threadId) => void this.handleRetry(threadId),
+      onRevealHiddenTurns: () => void this.handleRevealHiddenTurns(),
+      onClose: () => this.highlighter.setActiveThread(null),
+      onOpenUnanchored: (threadId) => {
+        const thread = this.threads.get(threadId);
+        if (!thread) return;
+        this.highlighter.setActiveThread(threadId);
+        this.threadCard.openThread(thread, false);
+      },
+      getRangeForThread: (threadId) => this.highlighter.getRange(threadId),
+      isBusy: () => this.transport.isBusy(),
+    });
+
+    onSettingsChanged((next) => this.applySettings(next));
+    this.bindRuntimeMessages();
+
+    this.router.start({
+      onRouteChange: (newChatId, prevChatId) =>
+        void this.handleRouteChange(newChatId, prevChatId),
+      onTurnsMutated: () => void this.hydrateFromDom(),
+    });
+
+    await this.hydrateFromDom();
+    this.scheduleHealthCheck(800);
+  }
+
+  private applySettings(next: ExtensionSettings): void {
+    this.settings = next;
+    selectors.setOverrides(next.selectorOverrides);
+    this.highlighter.setRevealHidden(next.revealHiddenTurns);
+    this.highlighter.setEnabled(next.enabled);
+    this.selectionPill.setEnabled(next.enabled);
+
+    if (!next.enabled) {
+      this.threadCard.close();
+    } else {
+      void this.hydrateFromDom();
+    }
+    this.scheduleHealthCheck(150);
+  }
+
+  private bindRuntimeMessages(): void {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.onMessage) return;
+    chrome.runtime.onMessage.addListener(
+      (message: PopupMessage, _sender, sendResponse) => {
+        if (message?.type === 'ASIDE_GET_STATUS') {
+          this.lastHealth = selectors.runHealthCheck();
+          void saveHealthStatus(this.lastHealth);
+          const unanchoredCount = Array.from(this.threads.values()).filter(
+            (t) => t.unanchored,
+          ).length;
+          const resp: StatusResponse = {
+            health: this.lastHealth,
+            chatId: this.router.chatId,
+            threadCount: this.threads.size,
+            unanchoredCount,
+            busy: this.transport.isBusy(),
+          };
+          sendResponse(resp);
+          return true;
+        }
+        if (message?.type === 'ASIDE_SETTINGS_UPDATED') {
+          void getSettings().then((s) => this.applySettings(s));
+          sendResponse({ ok: true });
+          return true;
+        }
+        return false;
+      },
+    );
+  }
+
+  private scheduleHealthCheck(delayMs: number): void {
+    window.setTimeout(() => {
+      this.lastHealth = selectors.runHealthCheck();
+      void saveHealthStatus(this.lastHealth);
+    }, delayMs);
+  }
+
+  private async handleRouteChange(
+    newChatId: string | null,
+    prevChatId: string | null,
+  ): Promise<void> {
+    // Migrate in-memory threads created on unsaved `/app` once Gemini assigns an ID
+    if (prevChatId === null && newChatId !== null) {
+      const unsavedKeys = Object.keys(this.pendingUnsavedRecords);
+      if (unsavedKeys.length > 0) {
+        await migrateChatThreads(newChatId, { ...this.pendingUnsavedRecords });
+        for (const k of unsavedKeys) {
+          delete this.pendingUnsavedRecords[k];
+        }
+        await this.hydrateFromDom();
+        this.scheduleHealthCheck(600);
+        return;
+      }
+    }
+
+    // Switching to a different chat: reset state cleanly
+    this.threadCard.close();
+    this.highlighter.clear();
+    this.threads.clear();
+
+    await this.hydrateFromDom();
+    this.scheduleHealthCheck(800);
+  }
+
+  /**
+   * Scan rendered DOM turns, hide all `[Inline #...]` exchanges immediately,
+   * hydrate thread messages, merge local anchor metadata, and re-anchor ranges.
+   */
+  private async hydrateFromDom(): Promise<void> {
+    if (!this.settings.enabled) return;
+
+    // 1. Synchronous pass: hide inline turns immediately to avoid flash
+    const turns = selectors.findTurnContainers();
+    const domGroups = new Map<
+      string,
+      { quoteExcerpt?: string; messages: InlineMessage[] }
+    >();
+
+    for (let i = 0; i < turns.length; i++) {
+      const turn = turns[i]!;
+      const userQueryEl = selectors.query('userQuery', turn);
+      if (!userQueryEl) continue;
+
+      const rawUserText = selectors.extractUserQueryText(userQueryEl);
+      if (!rawUserText) continue;
+
+      const parsed = parseInlinePrompt(rawUserText);
+      if (!parsed) continue;
+
+      turn.setAttribute('data-inline-hidden', 'true');
+      turn.setAttribute('data-inline-thread-id', parsed.threadId);
+
+      let group = domGroups.get(parsed.threadId);
+      if (!group) {
+        group = { quoteExcerpt: parsed.quoteExcerpt, messages: [] };
+        domGroups.set(parsed.threadId, group);
+      } else if (!group.quoteExcerpt && parsed.quoteExcerpt) {
+        group.quoteExcerpt = parsed.quoteExcerpt;
+      }
+
+      group.messages.push({
+        id: `dom-u-${parsed.threadId}-${i}`,
+        role: 'user',
+        text: parsed.cleanQuestion,
+        createdAt: i,
+      });
+
+      const responseEl = selectors.query('modelResponse', turn);
+      if (responseEl) {
+        const html = sanitizeMirroredHtml(responseEl);
+        if (html) {
+          group.messages.push({
+            id: `dom-m-${parsed.threadId}-${i}`,
+            role: 'model',
+            html,
+            createdAt: i,
+          });
+        }
+      }
+    }
+
+    if (this.hydrateInFlight) return;
+    this.hydrateInFlight = true;
+
+    try {
+      const chatId = this.router.chatId;
+      const storedRecords: Record<string, InlineThreadRecord> = chatId
+        ? await getChatThreads(chatId)
+        : this.pendingUnsavedRecords;
+
+      for (const [threadId, group] of domGroups) {
+        const existing = this.threads.get(threadId);
+        const stored = storedRecords[threadId];
+        const isStreamingNow = existing?.messages.some((m) => m.streaming);
+
+        if (existing) {
+          if (!isStreamingNow && group.messages.length >= existing.messages.length) {
+            existing.messages = group.messages;
+          }
+          if (!existing.anchor && stored?.anchor) {
+            existing.anchor = stored.anchor;
+          }
+          if (!existing.quoteExcerpt && (group.quoteExcerpt ?? stored?.quoteExcerpt)) {
+            existing.quoteExcerpt = group.quoteExcerpt ?? stored?.quoteExcerpt ?? '';
+          }
+        } else {
+          this.threads.set(threadId, {
+            id: threadId,
+            anchor: stored?.anchor ?? null,
+            quoteExcerpt:
+              group.quoteExcerpt ?? stored?.quoteExcerpt ?? stored?.anchor.exact ?? '',
+            resolved: stored?.resolved ?? false,
+            createdAt: stored?.createdAt ?? Date.now(),
+            messages: group.messages,
+            unanchored: false,
+          });
+        }
+      }
+
+      const visibleResponses = selectors.getVisibleModelResponses();
+      this.highlighter.reanchorAll(this.threads.values(), visibleResponses);
+
+      // Persist any storage-miss threads that successfully auto-recovered their anchor
+      if (chatId) {
+        for (const thread of this.threads.values()) {
+          if (thread.anchor && !storedRecords[thread.id]) {
+            await saveThreadRecord(chatId, {
+              id: thread.id,
+              anchor: thread.anchor,
+              quoteExcerpt: thread.quoteExcerpt,
+              resolved: thread.resolved,
+              createdAt: thread.createdAt,
+            });
+          }
+        }
+      }
+
+      // Refresh open card and unanchored drawer
+      if (this.threadCard.openThreadId) {
+        const active = this.threads.get(this.threadCard.openThreadId);
+        if (active) {
+          this.threadCard.updateThread(active);
+        }
+      }
+
+      const unanchored = Array.from(this.threads.values()).filter(
+        (t) => t.unanchored,
+      );
+      this.threadCard.updateUnanchoredDrawer(unanchored);
+    } finally {
+      this.hydrateInFlight = false;
+    }
+  }
+
+  private handleAskInlineSelection(payload: DraftContext): void {
+    this.highlighter.setActiveThread(null);
+    this.threadCard.openDraft(payload);
+  }
+
+  private async handleSendInitial(
+    draft: DraftContext,
+    question: string,
+  ): Promise<void> {
+    const visibleResponses = selectors.getVisibleModelResponses();
+    const sourceTurnIndex = Math.max(0, visibleResponses.indexOf(draft.responseEl));
+    const anchor = createTextQuoteSelector(
+      draft.range,
+      draft.responseEl,
+      sourceTurnIndex,
+    );
+
+    const threadId = generateThreadId(6);
+    const quoteExcerpt = normalizeQuoteExcerpt(draft.quoteText, 100);
+    const now = Date.now();
+
+    const userMsg: InlineMessage = {
+      id: `u-${now}`,
+      role: 'user',
+      text: question,
+      createdAt: now,
+    };
+    const modelMsg: InlineMessage = {
+      id: `m-${now}`,
+      role: 'model',
+      html: '',
+      streaming: true,
+      createdAt: now,
+    };
+
+    const thread: InlineThread = {
+      id: threadId,
+      anchor,
+      quoteExcerpt,
+      resolved: false,
+      createdAt: now,
+      messages: [userMsg, modelMsg],
+      unanchored: !anchor,
+    };
+
+    this.threads.set(threadId, thread);
+    if (anchor) {
+      this.highlighter.setRange(threadId, draft.range, false);
+      const record: InlineThreadRecord = {
+        id: threadId,
+        anchor,
+        quoteExcerpt,
+        resolved: false,
+        createdAt: now,
+      };
+      const chatId = this.router.chatId;
+      if (chatId) {
+        await saveThreadRecord(chatId, record);
+      } else {
+        this.pendingUnsavedRecords[threadId] = record;
+      }
+    }
+
+    this.highlighter.setActiveThread(threadId);
+    this.threadCard.openThread(thread, false);
+
+    await this.dispatchQuestion(thread, modelMsg, question, false);
+  }
+
+  private async handleSendFollowUp(
+    threadId: string,
+    question: string,
+  ): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) return;
+
+    const now = Date.now();
+    const userMsg: InlineMessage = {
+      id: `u-${now}`,
+      role: 'user',
+      text: question,
+      createdAt: now,
+    };
+    const modelMsg: InlineMessage = {
+      id: `m-${now}`,
+      role: 'model',
+      html: '',
+      streaming: true,
+      createdAt: now,
+    };
+
+    thread.messages.push(userMsg, modelMsg);
+    if (thread.resolved) {
+      thread.resolved = false;
+      this.highlighter.setResolved(threadId, false);
+      if (this.router.chatId) {
+        void updateThreadResolved(this.router.chatId, threadId, false);
+      }
+    }
+
+    this.threadCard.updateThread(thread);
+    await this.dispatchQuestion(thread, modelMsg, question, true);
+  }
+
+  private async dispatchQuestion(
+    thread: InlineThread,
+    modelMsg: InlineMessage,
+    question: string,
+    isFollowUp: boolean,
+  ): Promise<void> {
+    this.activeModelMsg = modelMsg;
+
+    try {
+      await this.transport.sendQuestion({
+        threadId: thread.id,
+        quoteExcerpt: thread.quoteExcerpt,
+        question,
+        isFollowUp,
+        asideInstruction: this.settings.asideInstruction,
+        onStreamHtml: (html) => {
+          modelMsg.html = html;
+          modelMsg.streaming = true;
+          this.threadCard.updateThread(thread);
+        },
+        onComplete: (finalHtml) => {
+          modelMsg.html = finalHtml || modelMsg.html || '(No response text)';
+          modelMsg.streaming = false;
+          if (this.activeModelMsg === modelMsg) {
+            this.activeModelMsg = null;
+          }
+          this.threadCard.updateThread(thread);
+        },
+        onError: (err) => {
+          modelMsg.streaming = false;
+          modelMsg.error = err.message || 'Failed to get inline reply.';
+          if (this.activeModelMsg === modelMsg) {
+            this.activeModelMsg = null;
+          }
+          this.threadCard.updateThread(thread);
+        },
+      });
+    } catch {
+      if (this.activeModelMsg === modelMsg) {
+        this.activeModelMsg = null;
+      }
+    }
+  }
+
+  private async handleToggleResolve(threadId: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) return;
+
+    thread.resolved = !thread.resolved;
+    this.highlighter.setResolved(threadId, thread.resolved);
+    this.threadCard.updateThread(thread);
+
+    const chatId = this.router.chatId;
+    if (chatId) {
+      await updateThreadResolved(chatId, threadId, thread.resolved);
+    } else if (this.pendingUnsavedRecords[threadId]) {
+      this.pendingUnsavedRecords[threadId]!.resolved = thread.resolved;
+    }
+  }
+
+  private handlePromoteToMain(threadId: string): void {
+    const thread = this.threads.get(threadId);
+    if (!thread) return;
+
+    const composer = selectors.query<HTMLElement>('composer');
+    if (!composer) return;
+
+    const lastUser = [...thread.messages].reverse().find((m) => m.role === 'user');
+    const summaryPrompt = `Continuing from our inline clarification about "${normalizeQuoteExcerpt(thread.quoteExcerpt, 80)}"${
+      lastUser?.text ? ` (${normalizeQuoteExcerpt(lastUser.text, 80)})` : ''
+    }: `;
+
+    composer.focus();
+    if (composer instanceof HTMLTextAreaElement || composer instanceof HTMLInputElement) {
+      composer.value = composer.value
+        ? `${composer.value.trimEnd()}\n${summaryPrompt}`
+        : summaryPrompt;
+      composer.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    } else {
+      try {
+        document.execCommand('insertText', false, summaryPrompt);
+      } catch {
+        composer.textContent = `${composer.textContent ?? ''}${summaryPrompt}`;
+        composer.dispatchEvent(new InputEvent('input', { bubbles: true }));
+      }
+    }
+    this.threadCard.close();
+  }
+
+  private async handleRetry(threadId: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread) return;
+
+    const lastModel = thread.messages[thread.messages.length - 1];
+    const lastUser = thread.messages[thread.messages.length - 2];
+    if (!lastModel || lastModel.role !== 'model' || !lastUser || lastUser.role !== 'user') {
+      return;
+    }
+
+    lastModel.error = undefined;
+    lastModel.html = '';
+    lastModel.streaming = true;
+    this.threadCard.updateThread(thread);
+
+    const isFollowUp = thread.messages.length > 2;
+    await this.dispatchQuestion(thread, lastModel, lastUser.text ?? '', isFollowUp);
+  }
+
+  private async handleRevealHiddenTurns(): Promise<void> {
+    const next = await saveSettings({ revealHiddenTurns: true });
+    this.applySettings(next);
+  }
+}
+
+const controller = new GeminiInlineController();
+void controller.init();
