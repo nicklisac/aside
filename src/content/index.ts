@@ -357,6 +357,21 @@ class GeminiInlineController {
         `[Aside] Hydration: ${turns.length} turns scanned, ${domGroups.size} inline group(s), ${this.threads.size} thread(s), ${unanchored.length} unanchored`,
       );
 
+      if (domGroups.size === 0 && turns.length > 0) {
+        // Diagnose why no headers parsed: show what the first query looks like.
+        try {
+          const firstQuery = selectors.query('userQuery', turns[0]!);
+          console.info(
+            '[Aside] No inline headers parsed. First user-query text:',
+            JSON.stringify(
+              firstQuery ? selectors.extractUserQueryText(firstQuery) : null,
+            )?.slice(0, 300),
+          );
+        } catch {
+          // Diagnostic only
+        }
+      }
+
       if (domGroups.size > 0 && this.threads.size === 0) {
         console.warn(
           '[Aside] Hydration hid inline turns but rebuilt no threads.',
