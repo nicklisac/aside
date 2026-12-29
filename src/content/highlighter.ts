@@ -200,6 +200,19 @@ export class Highlighter {
             }
           }
         }
+        // Last resort: the stored quote may have been re-rendered (math,
+        // code, formatting) so the exact selector no longer matches.
+        // Recover from the protocol header quote instead.
+        if (!range && thread.quoteExcerpt) {
+          const recovered = findQuoteInResponses(
+            thread.quoteExcerpt,
+            visibleResponses,
+          );
+          if (recovered) {
+            range = recovered.range;
+            thread.anchor = recovered.selector;
+          }
+        }
       } else if (thread.quoteExcerpt) {
         const recovered = findQuoteInResponses(
           thread.quoteExcerpt,

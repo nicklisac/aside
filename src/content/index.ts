@@ -127,6 +127,10 @@ class GeminiInlineController {
     });
 
     await this.hydrateFromDom();
+    // Gemini renders history lazily; retry in case turns arrive after the
+    // first pass (or a MutationObserver event was missed).
+    window.setTimeout(() => void this.hydrateFromDom(), 1200);
+    window.setTimeout(() => void this.hydrateFromDom(), 4000);
     this.scheduleHealthCheck(800);
   }
 
@@ -229,44 +233,49 @@ class GeminiInlineController {
 
     for (let i = 0; i < turns.length; i++) {
       const turn = turns[i]!;
-      const userQueryEl = selectors.query('userQuery', turn);
-      if (!userQueryEl) continue;
+      try {
+        const userQueryEl = selectors.query('userQuery', turn);
+        if (!userQueryEl) continue;
 
-      const rawUserText = selectors.extractUserQueryText(userQueryEl);
-      if (!rawUserText) continue;
+        const rawUserText = selectors.extractUserQueryText(userQueryEl);
+        if (!rawUserText) continue;
 
-      const parsed = parseInlinePrompt(rawUserText);
-      if (!parsed) continue;
+        const parsed = parseInlinePrompt(rawUserText);
+        if (!parsed) continue;
 
-      turn.setAttribute('data-inline-hidden', 'true');
-      turn.setAttribute('data-inline-thread-id', parsed.threadId);
+        turn.setAttribute('data-inline-hidden', 'true');
+        turn.setAttribute('data-inline-thread-id', parsed.threadId);
 
-      let group = domGroups.get(parsed.threadId);
-      if (!group) {
-        group = { quoteExcerpt: parsed.quoteExcerpt, messages: [] };
-        domGroups.set(parsed.threadId, group);
-      } else if (!group.quoteExcerpt && parsed.quoteExcerpt) {
-        group.quoteExcerpt = parsed.quoteExcerpt;
-      }
-
-      group.messages.push({
-        id: `dom-u-${parsed.threadId}-${i}`,
-        role: 'user',
-        text: parsed.cleanQuestion,
-        createdAt: i,
-      });
-
-      const responseEl = selectors.query('modelResponse', turn);
-      if (responseEl) {
-        const html = sanitizeMirroredHtml(responseEl);
-        if (html) {
-          group.messages.push({
-            id: `dom-m-${parsed.threadId}-${i}`,
-            role: 'model',
-            html,
-            createdAt: i,
-          });
+        let group = domGroups.get(parsed.threadId);
+        if (!group) {
+          group = { quoteExcerpt: parsed.quoteExcerpt, messages: [] };
+          domGroups.set(parsed.threadId, group);
+        } else if (!group.quoteExcerpt && parsed.quoteExcerpt) {
+          group.quoteExcerpt = parsed.quoteExcerpt;
         }
+
+        group.messages.push({
+          id: `dom-u-${parsed.threadId}-${i}`,
+          role: 'user',
+          text: parsed.cleanQuestion,
+          createdAt: i,
+        });
+
+        const responseEl = selectors.query('modelResponse', turn);
+        if (responseEl) {
+          const html = sanitizeMirroredHtml(responseEl);
+          if (html) {
+            group.messages.push({
+              id: `dom-m-${parsed.threadId}-${i}`,
+              role: 'model',
+              html,
+              createdAt: i,
+            });
+          }
+        }
+      } catch (err) {
+        // One malformed turn must not abort hiding/rebuilding the rest.
+        console.warn('[Aside] Skipping malformed turn during hydration:', err);
       }
     }
 
@@ -312,17 +321,22 @@ class GeminiInlineController {
       const visibleResponses = selectors.getVisibleModelResponses();
       this.highlighter.reanchorAll(this.threads.values(), visibleResponses);
 
-      // Persist any storage-miss threads that successfully auto-recovered their anchor
+      // Persist any storage-miss threads that successfully auto-recovered their anchor.
+      // Isolated so a storage failure can't skip the UI refresh below.
       if (chatId) {
-        for (const thread of this.threads.values()) {
-          if (thread.anchor && !storedRecords[thread.id]) {
-            await saveThreadRecord(chatId, {
-              id: thread.id,
-              anchor: thread.anchor,
-              quoteExcerpt: thread.quoteExcerpt,
-              createdAt: thread.createdAt,
-            });
+        try {
+          for (const thread of this.threads.values()) {
+            if (thread.anchor && !storedRecords[thread.id]) {
+              await saveThreadRecord(chatId, {
+                id: thread.id,
+                anchor: thread.anchor,
+                quoteExcerpt: thread.quoteExcerpt,
+                createdAt: thread.createdAt,
+              });
+            }
           }
+        } catch (err) {
+          console.warn('[Aside] Failed to persist recovered anchors:', err);
         }
       }
 
@@ -338,6 +352,13 @@ class GeminiInlineController {
         (t) => t.unanchored,
       );
       this.threadCard.updateUnanchoredDrawer(unanchored);
+
+      if (domGroups.size > 0 && this.threads.size === 0) {
+        console.warn(
+          '[Aside] Hydration hid inline turns but rebuilt no threads.',
+          { domGroups: domGroups.size, chatId },
+        );
+      }
     } finally {
       this.hydrateInFlight = false;
     }
