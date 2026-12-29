@@ -328,15 +328,43 @@ export class Highlighter {
     const style = document.createElement('style');
     style.id = LIGHT_STYLE_ID;
     style.textContent = `
+[data-inline-capturing="true"] {
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  max-height: 1px !important;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
 [data-inline-hidden="true"] {
   display: none !important;
 }
 
-html[data-aside-reveal-hidden="1"] [data-inline-hidden="true"] {
+html[data-aside-sweeping="1"] [data-inline-hidden="true"] {
   display: block !important;
-  opacity: 0.65;
-  border-left: 3px solid #f59e0b;
-  padding-left: 12px;
+  visibility: hidden !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  max-height: 1px !important;
+  overflow: hidden !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: 0 !important;
+}
+
+html[data-aside-reveal-hidden="1"] [data-inline-hidden="true"],
+html[data-aside-reveal-hidden="1"] [data-inline-capturing="true"] {
+  display: block !important;
+  visibility: visible !important;
+  opacity: 0.65 !important;
+  pointer-events: auto !important;
+  max-height: none !important;
+  overflow: visible !important;
+  border-left: 3px solid #f59e0b !important;
+  padding-left: 12px !important;
 }
 
 .${HOVER_CLASS} {

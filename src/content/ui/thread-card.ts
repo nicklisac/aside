@@ -57,6 +57,7 @@ export class ThreadCard {
   private activeDraft: DraftContext | null = null;
   private isStreaming = false;
   private loadHistoryBtnEl: HTMLButtonElement | null = null;
+  private historyHintEl: HTMLParagraphElement | null = null;
   private historyLoading = false;
   private manualPosition = false;
   private dragState: {
@@ -312,6 +313,7 @@ export class ThreadCard {
       hint.textContent =
         "This aside's exchange hasn't rendered in the chat yet.";
       this.bodyEl.appendChild(hint);
+      this.historyHintEl = hint;
 
       const loadBtn = document.createElement('button');
       loadBtn.type = 'button';
@@ -326,6 +328,7 @@ export class ThreadCard {
       this.setHistoryLoading(this.historyLoading);
     } else {
       this.loadHistoryBtnEl = null;
+      this.historyHintEl = null;
     }
 
     for (const msg of thread.messages) {
@@ -491,6 +494,12 @@ export class ThreadCard {
     this.loadHistoryBtnEl.textContent = loading
       ? 'Searching chat history…'
       : 'Load Q&A from chat';
+  }
+
+  setHistoryHint(text: string): void {
+    if (this.historyHintEl) {
+      this.historyHintEl.textContent = text;
+    }
   }
 
   /** Apply (or clear, when null) a user-dragged card size. */

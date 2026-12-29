@@ -30,6 +30,7 @@ import { Highlighter } from './highlighter';
 import { InPlaceTransport, sanitizeMirroredHtml } from './inplace-transport';
 import { GeminiRouter } from './router';
 import type { InlineTransport } from './transport';
+import { EditGuard } from './ui/edit-guard';
 import { SelectionPill } from './ui/selection-pill';
 import { ShadowHost } from './ui/shadow-host';
 import { ThreadCard, type DraftContext } from './ui/thread-card';
@@ -59,10 +60,12 @@ class GeminiInlineController {
   private shadowHost!: ShadowHost;
   private selectionPill!: SelectionPill;
   private threadCard!: ThreadCard;
+  private editGuard!: EditGuard;
   private activeModelMsg: InlineMessage | null = null;
   private hydrateInFlight = false;
   /** Groups captured by a sync pass while another hydration was in flight. */
   private pendingDomGroups: DomGroupMap | null = null;
+  private routeRetryTimers: number[] = [];
 
   async init(): Promise<void> {
     this.settings = await getSettings();
@@ -129,6 +132,12 @@ class GeminiInlineController {
     });
     this.threadCard.setCustomSize(this.settings.customSize);
 
+    this.editGuard = new EditGuard(this.shadowHost.rootEl, {
+      getThreads: () => this.threads.values(),
+      onRevealHiddenTurns: () => void this.handleRevealHiddenTurns(),
+    });
+    this.editGuard.setEnabled(this.settings.enabled);
+
     onSettingsChanged((next) => this.applySettings(next));
     this.bindRuntimeMessages();
 
@@ -156,9 +165,11 @@ class GeminiInlineController {
     this.highlighter.setRevealHidden(next.revealHiddenTurns);
     this.highlighter.setEnabled(next.enabled);
     this.selectionPill.setEnabled(next.enabled);
+    this.editGuard.setEnabled(next.enabled);
 
     if (!next.enabled) {
       this.threadCard.close();
+      this.editGuard.dismiss();
     } else {
       void this.hydrateFromDom();
     }
@@ -222,11 +233,29 @@ class GeminiInlineController {
 
     // Switching to a different chat: reset state cleanly
     this.threadCard.close();
+    this.editGuard.dismiss();
     this.highlighter.clear();
     this.threads.clear();
 
-    await this.hydrateFromDom();
+    this.scheduleRouteHydrations();
     this.scheduleHealthCheck(800);
+  }
+
+  private scheduleRouteHydrations(): void {
+    for (const id of this.routeRetryTimers) {
+      window.clearTimeout(id);
+    }
+    this.routeRetryTimers = [];
+    this.router.ensureHistoryObserver();
+    void this.hydrateFromDom();
+    for (const delayMs of [400, 1500, 3500]) {
+      this.routeRetryTimers.push(
+        window.setTimeout(() => {
+          this.router.ensureHistoryObserver();
+          void this.hydrateFromDom();
+        }, delayMs),
+      );
+    }
   }
 
   /**
@@ -255,8 +284,23 @@ class GeminiInlineController {
         const parsed = parseInlinePrompt(rawUserText);
         if (!parsed) continue;
 
-        turn.setAttribute('data-inline-hidden', 'true');
+        // Read model-response BEFORE deciding whether to collapse with display:none.
+        // If Gemini hasn't rendered the answer yet (lazy/@defer on viewport), keep
+        // the turn in layout as an invisible 1px capturing box so it can still render.
+        const responseEl = selectors.query('modelResponse', turn);
+        const html = responseEl ? sanitizeMirroredHtml(responseEl) : '';
+        const isStreamingThisThread = Boolean(
+          this.threads.get(parsed.threadId)?.messages.some((m) => m.streaming),
+        );
+
         turn.setAttribute('data-inline-thread-id', parsed.threadId);
+        if (html || isStreamingThisThread) {
+          turn.removeAttribute('data-inline-capturing');
+          turn.setAttribute('data-inline-hidden', 'true');
+        } else {
+          turn.removeAttribute('data-inline-hidden');
+          turn.setAttribute('data-inline-capturing', 'true');
+        }
 
         let group = domGroups.get(parsed.threadId);
         if (!group) {
@@ -273,17 +317,13 @@ class GeminiInlineController {
           createdAt: i,
         });
 
-        const responseEl = selectors.query('modelResponse', turn);
-        if (responseEl) {
-          const html = sanitizeMirroredHtml(responseEl);
-          if (html) {
-            group.messages.push({
-              id: `dom-m-${parsed.threadId}-${i}`,
-              role: 'model',
-              html,
-              createdAt: i,
-            });
-          }
+        if (html) {
+          group.messages.push({
+            id: `dom-m-${parsed.threadId}-${i}`,
+            role: 'model',
+            html,
+            createdAt: i,
+          });
         }
       } catch (err) {
         // One malformed turn must not abort hiding/rebuilding the rest.
@@ -355,24 +395,19 @@ class GeminiInlineController {
 
         if (existing) {
           if (!isStreamingNow) {
-            // Accumulate instead of overwriting: virtualized windows may
-            // surface one exchange turn at a time, and each pass must
-            // keep the messages the previous pass found.
-            const merged = [...group.messages];
-            for (const m of existing.messages) {
+            // Accumulate in chronological order instead of overwriting:
+            // virtualized windows may surface one exchange turn at a time,
+            // and each pass must keep the messages earlier passes found.
+            const merged = [...existing.messages];
+            for (const g of group.messages) {
               const duplicate = merged.some(
-                (g) =>
-                  g.role === m.role &&
-                  (g.text ?? g.html ?? '') === (m.text ?? m.html ?? ''),
+                (m) =>
+                  m.role === g.role &&
+                  (m.text ?? m.html ?? '') === (g.text ?? g.html ?? ''),
               );
-              if (!duplicate) merged.push(m);
+              if (!duplicate) merged.push(g);
             }
             existing.messages = merged;
-            // Backfill storage so DOM recovery is permanent for legacy
-            // threads that predate message persistence.
-            if (merged.length > (stored?.messages?.length ?? 0)) {
-              void this.persistThreadMessages(existing);
-            }
           }
           if (!existing.anchor && stored?.anchor) {
             existing.anchor = stored.anchor;
@@ -380,8 +415,16 @@ class GeminiInlineController {
           if (!existing.quoteExcerpt && (group.quoteExcerpt ?? stored?.quoteExcerpt)) {
             existing.quoteExcerpt = group.quoteExcerpt ?? stored?.quoteExcerpt ?? '';
           }
+          // Backfill storage whenever DOM recovery yields more messages than stored.
+          if (
+            !isStreamingNow &&
+            existing.anchor &&
+            existing.messages.length > (stored?.messages?.length ?? 0)
+          ) {
+            void this.persistThreadMessages(existing);
+          }
         } else {
-          this.threads.set(threadId, {
+          const created: InlineThread = {
             id: threadId,
             anchor: stored?.anchor ?? null,
             quoteExcerpt:
@@ -389,7 +432,15 @@ class GeminiInlineController {
             createdAt: stored?.createdAt ?? Date.now(),
             messages: group.messages,
             unanchored: false,
-          });
+          };
+          this.threads.set(threadId, created);
+          // Backfill storage for legacy stored threads whose messages weren't persisted yet.
+          if (
+            created.anchor &&
+            created.messages.length > (stored?.messages?.length ?? 0)
+          ) {
+            void this.persistThreadMessages(created);
+          }
         }
       }
 
@@ -645,14 +696,17 @@ class GeminiInlineController {
   }
 
   /**
-   * Scroll the chat scroller in steps (bottom first, then top), hydrating as
-   * turns render, until the target thread's messages appear. Restores the
-   * original scroll position afterwards. Used for legacy threads whose
-   * messages were never persisted and whose turns are virtualized away.
+   * Sweep the chat scroller (bottom first, then paging up to top, then stepping
+   * through each viewport) while keeping hidden inline turns in invisible layout
+   * (`data-aside-sweeping="1"`) so Gemini's lazy renderer hydrates their Q&A.
+   * Restores the original scroll position afterwards.
    */
   private async handleLoadHistoryFromChat(threadId: string): Promise<void> {
     const thread = this.threads.get(threadId);
-    if (!thread || thread.messages.length > 0) return;
+    if (!thread) {
+      this.threadCard.setHistoryLoading(false);
+      return;
+    }
 
     const scroller = selectors.findChatScroller();
     const getScroll = (): number =>
@@ -660,8 +714,10 @@ class GeminiInlineController {
     const setScroll = (value: number): void => {
       if (scroller) {
         scroller.scrollTop = value;
+        scroller.dispatchEvent(new Event('scroll'));
       } else {
         window.scrollTo(0, value);
+        window.dispatchEvent(new Event('scroll'));
       }
     };
     const maxScroll = (): number =>
@@ -669,43 +725,104 @@ class GeminiInlineController {
         ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
         : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     const turnCount = (): number => selectors.findTurnContainers().length;
-    const hasMessages = (): boolean =>
-      (this.threads.get(threadId)?.messages.length ?? 0) > 0;
+    const hasCompleteMessages = (): boolean => {
+      const msgs = this.threads.get(threadId)?.messages ?? [];
+      return msgs.some((m) => m.role === 'model' && Boolean(m.html || m.text));
+    };
     const settle = (ms: number): Promise<void> =>
       new Promise((resolve) => window.setTimeout(resolve, ms));
 
     const start = getScroll();
+    let maxTurnsSeen = turnCount();
+
+    document.documentElement.dataset.asideSweeping = '1';
     try {
-      // Phase 1: dwell at the top so Gemini's history fetch can page in
-      // older turns. Stay until the turn count / scroll height stops
-      // growing (or a page budget is exhausted).
-      if (getScroll() !== 0) setScroll(0);
-      else if (scroller) {
-        // No scroll event fires when already at 0; nudge to force one.
-        scroller.scrollTop = 1;
-        scroller.scrollTop = 0;
+      // Phase 0: hydrate current DOM, then check the bottom (inline turns
+      // asked while reading earlier passages live at the bottom of the chat).
+      await settle(150);
+      await this.hydrateFromDom();
+      maxTurnsSeen = Math.max(maxTurnsSeen, turnCount());
+      if (hasCompleteMessages()) return;
+
+      const bottom = maxScroll();
+      if (bottom > 0) {
+        setScroll(bottom);
+        await settle(450);
+        await this.hydrateFromDom();
+        maxTurnsSeen = Math.max(maxTurnsSeen, turnCount());
+        if (hasCompleteMessages()) return;
       }
-      for (let page = 0; page < 20 && !hasMessages(); page++) {
+
+      // Phase 1: dwell at the top so Gemini's history fetch can page in older
+      // turns. Re-scroll to 0 on EVERY iteration because Gemini shifts scrollTop
+      // downward when prepending older turns.
+      let stagnantPages = 0;
+      for (let page = 0; page < 20 && !hasCompleteMessages(); page++) {
         const before = { turns: turnCount(), height: scroller?.scrollHeight ?? 0 };
+        if (getScroll() <= 2) {
+          const nudge = Math.min(60, maxScroll());
+          if (nudge > 0) {
+            setScroll(nudge);
+            await settle(60);
+          }
+        }
+        setScroll(0);
         await settle(800);
         await this.hydrateFromDom();
-        if (hasMessages()) return;
-        const after = { turns: turnCount(), height: scroller?.scrollHeight ?? 0 };
-        if (after.turns === before.turns && after.height === before.height) break;
-      }
-      if (hasMessages()) return;
+        maxTurnsSeen = Math.max(maxTurnsSeen, turnCount());
+        if (hasCompleteMessages()) return;
 
-      // Phase 2: step through the conversation, hydrating each viewport.
-      // Newer turns can unmount as the window moves, so capture as we go.
-      const step = Math.max(200, (scroller?.clientHeight ?? window.innerHeight) * 0.8);
-      for (let pos = 0; pos <= maxScroll() && !hasMessages(); pos += step) {
-        setScroll(Math.min(pos, maxScroll()));
-        await settle(400);
+        const after = { turns: turnCount(), height: scroller?.scrollHeight ?? 0 };
+        if (after.turns === before.turns && after.height === before.height) {
+          stagnantPages++;
+          if (stagnantPages >= 2) break;
+        } else {
+          stagnantPages = 0;
+        }
+      }
+      if (hasCompleteMessages()) return;
+
+      // Phase 2: step top -> bottom through every viewport (including final bottom).
+      const step = Math.max(
+        200,
+        Math.round((scroller?.clientHeight ?? window.innerHeight) * 0.75),
+      );
+      let pos = 0;
+      let hitBottom = false;
+      for (let i = 0; i < 60 && !hasCompleteMessages(); i++) {
+        const limit = maxScroll();
+        const target = Math.min(pos, limit);
+        setScroll(target);
+        await settle(350);
         await this.hydrateFromDom();
+        maxTurnsSeen = Math.max(maxTurnsSeen, turnCount());
+        if (hasCompleteMessages()) return;
+
+        if (target >= limit) {
+          if (hitBottom) break;
+          hitBottom = true;
+        }
+        pos = target + step;
       }
     } finally {
+      delete document.documentElement.dataset.asideSweeping;
       setScroll(start);
       this.threadCard.setHistoryLoading(false);
+
+      const finalMsgs = this.threads.get(threadId)?.messages ?? [];
+      console.info('[Aside] Load-from-chat sweep complete:', {
+        threadId,
+        scroller: scroller ? `${scroller.tagName.toLowerCase()}.${scroller.className}` : 'window',
+        maxScroll: maxScroll(),
+        maxTurnsSeen,
+        recoveredMessages: finalMsgs.length,
+      });
+
+      if (finalMsgs.length === 0) {
+        this.threadCard.setHistoryHint(
+          `No matching exchange found (scanned ${maxTurnsSeen} turns). Toggle "Reveal hidden turns" in the popup to inspect the chat.`,
+        );
+      }
     }
   }
 

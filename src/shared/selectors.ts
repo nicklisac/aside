@@ -54,6 +54,13 @@ export const DEFAULT_SELECTORS: Record<SelectorKey, string[]> = {
     'snack-bar-container',
     '.error-message',
   ],
+  editPromptButton: [
+    'user-query button[aria-label*="Edit" i]',
+    'user-query button[mattooltip*="Edit" i]',
+    'user-query button[data-test-id*="edit" i]',
+    'button[aria-label*="Edit prompt" i]',
+    'button[aria-label*="Edit text" i]',
+  ],
 };
 
 export const USER_TEXT_EXCLUDE_SELECTORS = [
@@ -239,13 +246,37 @@ export class SelectorRegistry {
 
   /**
    * Find the conversation scroller, preferring an `<infinite-scroller>` that
-   * actually contains turn containers (a bare `infinite-scroller` match can
-   * be the sidebar chat list instead).
+   * actually contains turn containers AND scrolls (a bare `infinite-scroller`
+   * match can be the sidebar list, or a non-overflowing wrapper).
    */
   findChatScroller(root: ParentNode = document): HTMLElement | null {
+    const isScrollable = (el: HTMLElement): boolean => {
+      if (el.scrollHeight <= el.clientHeight + 4) return false;
+      const oy = window.getComputedStyle(el).overflowY;
+      return oy === 'auto' || oy === 'scroll' || oy === 'overlay';
+    };
+
     const scrollers = Array.from(
       root.querySelectorAll<HTMLElement>('infinite-scroller'),
     );
+    for (const el of scrollers) {
+      if (this.queryAll('turnContainer', el).length > 0 && isScrollable(el)) {
+        return el;
+      }
+    }
+
+    // Walk up from the first turn container in case a parent container owns the scrollbar.
+    const firstTurn = this.query<HTMLElement>('turnContainer', root);
+    let ancestor: HTMLElement | null = firstTurn?.parentElement ?? null;
+    while (
+      ancestor &&
+      ancestor !== document.body &&
+      ancestor !== document.documentElement
+    ) {
+      if (isScrollable(ancestor)) return ancestor;
+      ancestor = ancestor.parentElement;
+    }
+
     for (const el of scrollers) {
       if (this.queryAll('turnContainer', el).length > 0) return el;
     }
@@ -256,12 +287,19 @@ export class SelectorRegistry {
   }
 
   /**
-   * Returns all visible (non-inline-hidden) model-response elements in DOM order.
+   * Returns all visible (non-inline-hidden and non-capturing) model-response elements in DOM order.
    */
   getVisibleModelResponses(root: ParentNode = document): HTMLElement[] {
     return this.queryAll<HTMLElement>('modelResponse', root).filter((el) => {
-      if (el.getAttribute('data-inline-hidden') === 'true') return false;
-      const hiddenAncestor = el.closest('[data-inline-hidden="true"]');
+      if (
+        el.getAttribute('data-inline-hidden') === 'true' ||
+        el.getAttribute('data-inline-capturing') === 'true'
+      ) {
+        return false;
+      }
+      const hiddenAncestor = el.closest(
+        '[data-inline-hidden="true"], [data-inline-capturing="true"]',
+      );
       return !hiddenAncestor;
     });
   }

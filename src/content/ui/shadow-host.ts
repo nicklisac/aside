@@ -766,6 +766,58 @@ const SHADOW_STYLES = `
   font-weight: 600;
 }
 
+/* Edit-above-asides warning banner */
+.git-edit-warn {
+  position: fixed;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(500px, 92vw);
+  pointer-events: auto;
+  z-index: 2147483643;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1.5px solid var(--git-accent);
+  background: var(--git-bg);
+  color: var(--git-text);
+  box-shadow: var(--git-shadow);
+}
+
+.git-edit-warn-icon {
+  color: var(--git-accent);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.git-edit-warn-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.git-edit-warn-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--git-text);
+}
+
+.git-edit-warn-detail {
+  font-size: 12px;
+  color: var(--git-text-muted);
+  line-height: 1.45;
+}
+
+.git-edit-warn-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .git-hidden {
   display: none !important;
 }

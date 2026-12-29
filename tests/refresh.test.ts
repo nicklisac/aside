@@ -127,4 +127,19 @@ describe('refresh rehydration', () => {
     expect(thread.unanchored).toBe(false);
     expect(thread.anchor?.exact).toBe('brown fox');
   });
+
+  it('excludes data-inline-capturing turns from visible model responses and injects capture/sweep CSS', () => {
+    buildChatDom();
+    const turns = selectors.findTurnContainers();
+    turns[1]!.setAttribute('data-inline-capturing', 'true');
+
+    const visible = selectors.getVisibleModelResponses();
+    expect(visible).toHaveLength(1);
+
+    const highlighter = new Highlighter();
+    highlighter.injectLightDomStyles();
+    const styleEl = document.getElementById('aside-light-styles');
+    expect(styleEl?.textContent).toContain('[data-inline-capturing="true"]');
+    expect(styleEl?.textContent).toContain('html[data-aside-sweeping="1"] [data-inline-hidden="true"]');
+  });
 });

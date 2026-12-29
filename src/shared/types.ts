@@ -8,7 +8,8 @@ export type SelectorKey =
   | 'composer'
   | 'sendButton'
   | 'stopButton'
-  | 'errorBanner';
+  | 'errorBanner'
+  | 'editPromptButton';
 
 export type SelectorOverrides = Partial<Record<SelectorKey, string[]>>;
 

@@ -170,7 +170,8 @@ export class SelectionPill {
     }
     if (
       startResp.getAttribute('data-inline-hidden') === 'true' ||
-      startResp.closest('[data-inline-hidden="true"]')
+      startResp.getAttribute('data-inline-capturing') === 'true' ||
+      startResp.closest('[data-inline-hidden="true"], [data-inline-capturing="true"]')
     ) {
       this.hide();
       return;
