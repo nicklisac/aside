@@ -353,6 +353,10 @@ class GeminiInlineController {
       );
       this.threadCard.updateUnanchoredDrawer(unanchored);
 
+      console.info(
+        `[Aside] Hydration: ${turns.length} turns scanned, ${domGroups.size} inline group(s), ${this.threads.size} thread(s), ${unanchored.length} unanchored`,
+      );
+
       if (domGroups.size > 0 && this.threads.size === 0) {
         console.warn(
           '[Aside] Hydration hid inline turns but rebuilt no threads.',
