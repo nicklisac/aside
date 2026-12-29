@@ -93,7 +93,8 @@ export function pruneChatsMap(
       entry &&
       typeof entry.updatedAt === 'number' &&
       now - entry.updatedAt <= maxAgeMs &&
-      Object.keys(entry.threads ?? {}).length > 0,
+      (Object.keys(entry.threads ?? {}).length > 0 ||
+        (entry.deleted?.length ?? 0) > 0),
   );
 
   entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
@@ -122,16 +123,22 @@ export async function saveThreadRecord(
   await storageSet({ [STORAGE_KEY_CHATS]: pruned });
 }
 
-export async function updateThreadResolved(
+export async function getDeletedThreadIds(chatId: string): Promise<Set<string>> {
+  const chats = await getAllChats();
+  return new Set(chats[chatId]?.deleted ?? []);
+}
+
+/** Remove a thread's record and tombstone its ID so hydration won't resurrect it. */
+export async function markThreadDeleted(
   chatId: string,
   threadId: string,
-  resolved: boolean,
 ): Promise<void> {
   const chats = await getAllChats();
-  const entry = chats[chatId];
-  if (!entry?.threads[threadId]) return;
-  entry.threads[threadId].resolved = resolved;
+  const entry = chats[chatId] ?? { updatedAt: Date.now(), threads: {} };
+  delete entry.threads[threadId];
+  entry.deleted = [...new Set([...(entry.deleted ?? []), threadId])];
   entry.updatedAt = Date.now();
+  chats[chatId] = entry;
   await storageSet({ [STORAGE_KEY_CHATS]: pruneChatsMap(chats) });
 }
 

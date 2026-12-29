@@ -22,8 +22,8 @@ Aside has no backend and no API key. It drives Gemini's own UI:
    using W3C-style text-quote selectors (exact text plus surrounding context),
    so they survive Gemini re-rendering the conversation.
 
-Follow-ups, resolve/unresolve, retry, and "promote to main chat" are supported
-from the thread card. If a thread's anchor can't be found after a re-render,
+Follow-ups, retry, "promote to main chat", and delete (behind the ⋯ menu)
+are supported from the thread card. If a thread's anchor can't be found after a re-render,
 it shows up in an unanchored drawer instead of disappearing.
 
 ## Install

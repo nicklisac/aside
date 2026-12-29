@@ -12,7 +12,7 @@ export interface ThreadCardCallbacks {
   onSendInitial: (draft: DraftContext, question: string) => void;
   onSendFollowUp: (threadId: string, question: string) => void;
   onAbort: () => void;
-  onToggleResolve: (threadId: string) => void;
+  onDeleteThread: (threadId: string) => void;
   onPromoteToMain: (threadId: string) => void;
   onRetry: (threadId: string) => void;
   onRevealHiddenTurns: () => void;
@@ -34,7 +34,9 @@ export class ThreadCard {
   private readonly quoteEl: HTMLDivElement;
   private readonly statusPillEl: HTMLSpanElement;
   private readonly jumpBtnEl: HTMLButtonElement;
-  private readonly resolveBtnEl: HTMLButtonElement;
+  private readonly menuBtnEl: HTMLButtonElement;
+  private readonly menuEl: HTMLDivElement;
+  private readonly deleteItemEl: HTMLButtonElement;
   private readonly promoteBtnEl: HTMLButtonElement;
   private readonly closeBtnEl: HTMLButtonElement;
   private readonly bodyEl: HTMLDivElement;
@@ -73,11 +75,18 @@ export class ThreadCard {
           </div>
         </div>
         <div class="git-card-actions">
-          <button type="button" class="git-icon-btn" data-action="resolve" title="Resolve thread">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="20 6 9 17 4 12"></polyline>
-            </svg>
-          </button>
+          <div class="git-menu-wrap">
+            <button type="button" class="git-icon-btn" data-action="menu" title="More actions" aria-haspopup="menu" aria-expanded="false">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor">
+                <circle cx="12" cy="5" r="1.8"></circle>
+                <circle cx="12" cy="12" r="1.8"></circle>
+                <circle cx="12" cy="19" r="1.8"></circle>
+              </svg>
+            </button>
+            <div class="git-menu git-hidden" role="menu">
+              <button type="button" class="git-menu-item git-menu-item-danger" data-action="delete" role="menuitem">Delete thread</button>
+            </div>
+          </div>
           <button type="button" class="git-icon-btn" data-action="promote" title="Promote summary to main chat">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M7 17L17 7"></path>
@@ -105,7 +114,9 @@ export class ThreadCard {
     this.quoteEl = this.cardEl.querySelector('.git-card-quote')!;
     this.statusPillEl = this.cardEl.querySelector('.git-status-pill')!;
     this.jumpBtnEl = this.cardEl.querySelector('.git-jump-btn')!;
-    this.resolveBtnEl = this.cardEl.querySelector('[data-action="resolve"]')!;
+    this.menuBtnEl = this.cardEl.querySelector('[data-action="menu"]')!;
+    this.menuEl = this.cardEl.querySelector('.git-menu')!;
+    this.deleteItemEl = this.cardEl.querySelector('[data-action="delete"]')!;
     this.promoteBtnEl = this.cardEl.querySelector('[data-action="promote"]')!;
     this.closeBtnEl = this.cardEl.querySelector('[data-action="close"]')!;
     this.bodyEl = this.cardEl.querySelector('.git-card-body')!;
@@ -149,7 +160,8 @@ export class ThreadCard {
     this.quoteEl.textContent = `"${normalizeQuoteExcerpt(draft.quoteText, 120)}"`;
     this.statusPillEl.textContent = 'New inline question';
     this.statusPillEl.className = 'git-status-pill';
-    this.resolveBtnEl.classList.add('git-hidden');
+    this.closeMenu();
+    this.menuBtnEl.classList.add('git-hidden');
     this.promoteBtnEl.classList.add('git-hidden');
 
     this.bodyEl.innerHTML = `<p class="git-empty-hint">Ask a quick question about this passage. Gemini's concise answer stays here without scrolling your feed.</p>`;
@@ -167,6 +179,7 @@ export class ThreadCard {
   openThread(thread: InlineThread, focusInput = false): void {
     this.activeDraft = null;
     this.activeThread = thread;
+    this.closeMenu();
     this.renderThread();
     this.cardEl.classList.remove('git-hidden');
     this.attachScrollListener();
@@ -185,6 +198,7 @@ export class ThreadCard {
 
   close(): void {
     if (!this.isOpen()) return;
+    this.closeMenu();
     this.activeThread = null;
     this.activeDraft = null;
     this.isStreaming = false;
@@ -217,7 +231,7 @@ export class ThreadCard {
       `;
       btn.querySelector('.git-unanchored-item-quote')!.textContent = `"${quote}"`;
       btn.querySelector('.git-unanchored-item-meta')!.textContent =
-        `${count} Q&A · ${t.resolved ? 'Resolved' : 'Open'}`;
+        `${count} Q&A`;
       btn.addEventListener('click', () => {
         this.unanchoredMenuOpen = false;
         this.unanchoredMenuEl.classList.add('git-hidden');
@@ -231,6 +245,7 @@ export class ThreadCard {
     this.detachScrollListener();
     window.removeEventListener('resize', this.handleViewportChange);
     document.removeEventListener('keydown', this.handleGlobalKeyDown);
+    document.removeEventListener('click', this.handleOutsideClick, true);
     if (this.repositionRaf !== null) {
       cancelAnimationFrame(this.repositionRaf);
     }
@@ -248,20 +263,14 @@ export class ThreadCard {
 
     this.isStreaming = thread.messages.some((m) => m.streaming);
 
-    if (thread.resolved) {
-      this.statusPillEl.textContent = 'Resolved';
-      this.statusPillEl.className = 'git-status-pill resolved';
-    } else if (thread.unanchored) {
+    if (thread.unanchored) {
       this.statusPillEl.textContent = 'Unanchored';
-      this.statusPillEl.className = 'git-status-pill';
     } else {
-      this.statusPillEl.textContent = 'Open';
-      this.statusPillEl.className = 'git-status-pill';
+      this.statusPillEl.textContent = 'Inline thread';
     }
+    this.statusPillEl.className = 'git-status-pill';
 
-    this.resolveBtnEl.classList.remove('git-hidden');
-    this.resolveBtnEl.classList.toggle('active', thread.resolved);
-    this.resolveBtnEl.title = thread.resolved ? 'Reopen thread' : 'Resolve thread';
+    this.menuBtnEl.classList.remove('git-hidden');
     this.promoteBtnEl.classList.remove('git-hidden');
 
     const wasNearBottom =
@@ -490,6 +499,23 @@ export class ThreadCard {
     this.cardEl.style.top = `${Math.round(top)}px`;
   }
 
+  private toggleMenu(): void {
+    const opening = this.menuEl.classList.contains('git-hidden');
+    this.menuEl.classList.toggle('git-hidden', !opening);
+    this.menuBtnEl.setAttribute('aria-expanded', String(opening));
+  }
+
+  private closeMenu(): void {
+    this.menuEl.classList.add('git-hidden');
+    this.menuBtnEl.setAttribute('aria-expanded', 'false');
+  }
+
+  private readonly handleOutsideClick = (e: Event): void => {
+    if (!this.menuEl.classList.contains('git-hidden') && !e.composedPath().includes(this.cardEl)) {
+      this.closeMenu();
+    }
+  };
+
   private readonly handleViewportChange = (): void => {
     this.schedulePositionUpdate();
   };
@@ -526,11 +552,19 @@ export class ThreadCard {
   private bindEvents(): void {
     this.closeBtnEl.addEventListener('click', () => this.close());
 
-    this.resolveBtnEl.addEventListener('click', () => {
+    this.menuBtnEl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.toggleMenu();
+    });
+
+    this.deleteItemEl.addEventListener('click', () => {
+      this.closeMenu();
       if (this.activeThread) {
-        this.callbacks.onToggleResolve(this.activeThread.id);
+        this.callbacks.onDeleteThread(this.activeThread.id);
       }
     });
+
+    document.addEventListener('click', this.handleOutsideClick, true);
 
     this.promoteBtnEl.addEventListener('click', () => {
       if (this.activeThread) {

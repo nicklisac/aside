@@ -195,11 +195,6 @@ const SHADOW_STYLES = `
   color: var(--git-accent);
 }
 
-.git-status-pill.resolved {
-  background: rgba(22, 163, 74, 0.14);
-  color: var(--git-success);
-}
-
 .git-jump-btn {
   display: inline-flex;
   align-items: center;
@@ -245,8 +240,43 @@ const SHADOW_STYLES = `
   color: var(--git-text);
 }
 
-.git-icon-btn.active {
-  color: var(--git-success);
+.git-menu-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.git-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 160px;
+  padding: 4px;
+  border-radius: 9px;
+  border: 1px solid var(--git-border);
+  background: var(--git-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
+}
+
+.git-menu-item {
+  display: block;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--git-text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.git-menu-item:hover {
+  background: var(--git-surface-2);
+}
+
+.git-menu-item-danger {
+  color: #dc2626;
 }
 
 .git-card-body {

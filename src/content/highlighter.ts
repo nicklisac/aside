@@ -6,14 +6,12 @@ const LIGHT_STYLE_ID = 'aside-light-styles';
 const HOVER_CLASS = 'git-highlight-hover';
 
 const HIGHLIGHT_NAMES = {
-  resolved: 'aside-resolved',
   open: 'aside-open',
   active: 'aside-active',
 } as const;
 
 interface TrackedHighlight {
   range: Range;
-  resolved: boolean;
 }
 
 export interface HighlightClickCallback {
@@ -135,15 +133,8 @@ export class Highlighter {
     document.documentElement.dataset.asideTheme = theme;
   }
 
-  setRange(threadId: string, range: Range, resolved: boolean): void {
-    this.items.set(threadId, { range, resolved });
-    this.syncCssHighlights();
-  }
-
-  setResolved(threadId: string, resolved: boolean): void {
-    const item = this.items.get(threadId);
-    if (!item) return;
-    item.resolved = resolved;
+  setRange(threadId: string, range: Range): void {
+    this.items.set(threadId, { range });
     this.syncCssHighlights();
   }
 
@@ -222,7 +213,7 @@ export class Highlighter {
 
       if (range) {
         thread.unanchored = false;
-        this.items.set(thread.id, { range, resolved: thread.resolved });
+        this.items.set(thread.id, { range });
       } else {
         thread.unanchored = true;
       }
@@ -235,18 +226,13 @@ export class Highlighter {
    * Hit-test viewport coordinates (clientX, clientY) against all active Ranges.
    */
   hitTestPoint(clientX: number, clientY: number): string | null {
-    // Priority order: active -> open -> resolved
+    // Priority order: active thread first, then all other highlights.
     const orderedIds: string[] = [];
     if (this.activeThreadId && this.items.has(this.activeThreadId)) {
       orderedIds.push(this.activeThreadId);
     }
-    for (const [id, item] of this.items) {
-      if (id !== this.activeThreadId && !item.resolved) {
-        orderedIds.push(id);
-      }
-    }
-    for (const [id, item] of this.items) {
-      if (id !== this.activeThreadId && item.resolved) {
+    for (const id of this.items.keys()) {
+      if (id !== this.activeThreadId) {
         orderedIds.push(id);
       }
     }
@@ -283,7 +269,6 @@ export class Highlighter {
 
   private clearCssHighlights(): void {
     if (typeof CSS === 'undefined' || !('highlights' in CSS)) return;
-    CSS.highlights.delete(HIGHLIGHT_NAMES.resolved);
     CSS.highlights.delete(HIGHLIGHT_NAMES.open);
     CSS.highlights.delete(HIGHLIGHT_NAMES.active);
   }
@@ -294,7 +279,6 @@ export class Highlighter {
       return;
     }
 
-    const resolvedRanges: Range[] = [];
     const openRanges: Range[] = [];
     const activeRanges: Range[] = [];
 
@@ -304,16 +288,13 @@ export class Highlighter {
       }
       if (id === this.activeThreadId) {
         activeRanges.push(item.range);
-      } else if (item.resolved) {
-        resolvedRanges.push(item.range);
       } else {
         openRanges.push(item.range);
       }
     }
 
-    this.setHighlightGroup(HIGHLIGHT_NAMES.resolved, resolvedRanges, 1);
-    this.setHighlightGroup(HIGHLIGHT_NAMES.open, openRanges, 2);
-    this.setHighlightGroup(HIGHLIGHT_NAMES.active, activeRanges, 3);
+    this.setHighlightGroup(HIGHLIGHT_NAMES.open, openRanges, 1);
+    this.setHighlightGroup(HIGHLIGHT_NAMES.active, activeRanges, 2);
   }
 
   private setHighlightGroup(name: string, ranges: Range[], priority: number): void {
@@ -349,12 +330,6 @@ html[data-aside-reveal-hidden="1"] [data-inline-hidden="true"] {
   cursor: pointer !important;
 }
 
-::highlight(${HIGHLIGHT_NAMES.resolved}) {
-  background-color: transparent;
-  text-decoration: underline dotted rgba(180, 130, 20, 0.55);
-  text-underline-offset: 3px;
-}
-
 ::highlight(${HIGHLIGHT_NAMES.open}) {
   background-color: rgba(251, 191, 36, 0.28);
   text-decoration: underline solid rgba(217, 119, 6, 0.65);
@@ -365,11 +340,6 @@ html[data-aside-reveal-hidden="1"] [data-inline-hidden="true"] {
   background-color: rgba(245, 158, 11, 0.46);
   text-decoration: underline solid rgba(180, 83, 9, 0.9);
   text-underline-offset: 3px;
-}
-
-html[data-aside-theme="dark"] ::highlight(${HIGHLIGHT_NAMES.resolved}) {
-  background-color: transparent;
-  text-decoration: underline dotted rgba(251, 191, 36, 0.45);
 }
 
 html[data-aside-theme="dark"] ::highlight(${HIGHLIGHT_NAMES.open}) {

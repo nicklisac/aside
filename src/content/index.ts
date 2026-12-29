@@ -12,8 +12,9 @@ import {
   onSettingsChanged,
   saveHealthStatus,
   saveSettings,
+  getDeletedThreadIds,
+  markThreadDeleted,
   saveThreadRecord,
-  updateThreadResolved,
 } from '../shared/storage';
 import type {
   ExtensionSettings,
@@ -37,6 +38,8 @@ class GeminiInlineController {
   private settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   private readonly threads = new Map<string, InlineThread>();
   private readonly pendingUnsavedRecords: Record<string, InlineThreadRecord> = {};
+  /** Session-scoped tombstones for deletes made before a chat ID exists. */
+  private readonly deletedSessionIds = new Set<string>();
   private lastHealth: HealthStatus = {
     ok: true,
     checkedAt: Date.now(),
@@ -87,7 +90,7 @@ class GeminiInlineController {
         }
         this.transport.abortActive();
       },
-      onToggleResolve: (threadId) => void this.handleToggleResolve(threadId),
+      onDeleteThread: (threadId) => void this.handleDeleteThread(threadId),
       onPromoteToMain: (threadId) => this.handlePromoteToMain(threadId),
       onRetry: (threadId) => void this.handleRetry(threadId),
       onRevealHiddenTurns: () => void this.handleRevealHiddenTurns(),
@@ -259,8 +262,10 @@ class GeminiInlineController {
       const storedRecords: Record<string, InlineThreadRecord> = chatId
         ? await getChatThreads(chatId)
         : this.pendingUnsavedRecords;
+      const deletedIds = chatId ? await getDeletedThreadIds(chatId) : new Set<string>();
 
       for (const [threadId, group] of domGroups) {
+        if (deletedIds.has(threadId) || this.deletedSessionIds.has(threadId)) continue;
         const existing = this.threads.get(threadId);
         const stored = storedRecords[threadId];
         const isStreamingNow = existing?.messages.some((m) => m.streaming);
@@ -281,7 +286,6 @@ class GeminiInlineController {
             anchor: stored?.anchor ?? null,
             quoteExcerpt:
               group.quoteExcerpt ?? stored?.quoteExcerpt ?? stored?.anchor.exact ?? '',
-            resolved: stored?.resolved ?? false,
             createdAt: stored?.createdAt ?? Date.now(),
             messages: group.messages,
             unanchored: false,
@@ -300,7 +304,6 @@ class GeminiInlineController {
               id: thread.id,
               anchor: thread.anchor,
               quoteExcerpt: thread.quoteExcerpt,
-              resolved: thread.resolved,
               createdAt: thread.createdAt,
             });
           }
@@ -363,7 +366,6 @@ class GeminiInlineController {
       id: threadId,
       anchor,
       quoteExcerpt,
-      resolved: false,
       createdAt: now,
       messages: [userMsg, modelMsg],
       unanchored: !anchor,
@@ -371,12 +373,11 @@ class GeminiInlineController {
 
     this.threads.set(threadId, thread);
     if (anchor) {
-      this.highlighter.setRange(threadId, draft.range, false);
+      this.highlighter.setRange(threadId, draft.range);
       const record: InlineThreadRecord = {
         id: threadId,
         anchor,
         quoteExcerpt,
-        resolved: false,
         createdAt: now,
       };
       const chatId = this.router.chatId;
@@ -416,13 +417,6 @@ class GeminiInlineController {
     };
 
     thread.messages.push(userMsg, modelMsg);
-    if (thread.resolved) {
-      thread.resolved = false;
-      this.highlighter.setResolved(threadId, false);
-      if (this.router.chatId) {
-        void updateThreadResolved(this.router.chatId, threadId, false);
-      }
-    }
 
     this.threadCard.updateThread(thread);
     await this.dispatchQuestion(thread, modelMsg, question, true);
@@ -472,20 +466,34 @@ class GeminiInlineController {
     }
   }
 
-  private async handleToggleResolve(threadId: string): Promise<void> {
+  private async handleDeleteThread(threadId: string): Promise<void> {
     const thread = this.threads.get(threadId);
     if (!thread) return;
+    if (thread.messages.some((m) => m.streaming)) return;
 
-    thread.resolved = !thread.resolved;
-    this.highlighter.setResolved(threadId, thread.resolved);
-    this.threadCard.updateThread(thread);
+    const quote = thread.quoteExcerpt
+      ? `\u201C${normalizeQuoteExcerpt(thread.quoteExcerpt, 80)}\u201D`
+      : `thread #${threadId}`;
+    if (!window.confirm(`Delete this aside about ${quote}?`)) return;
 
+    this.threads.delete(threadId);
+    this.highlighter.remove(threadId);
+    if (this.threadCard.openThreadId === threadId) {
+      this.threadCard.close();
+    }
+
+    this.deletedSessionIds.add(threadId);
     const chatId = this.router.chatId;
     if (chatId) {
-      await updateThreadResolved(chatId, threadId, thread.resolved);
-    } else if (this.pendingUnsavedRecords[threadId]) {
-      this.pendingUnsavedRecords[threadId]!.resolved = thread.resolved;
+      await markThreadDeleted(chatId, threadId);
+    } else {
+      delete this.pendingUnsavedRecords[threadId];
     }
+
+    const unanchored = Array.from(this.threads.values()).filter(
+      (t) => t.unanchored,
+    );
+    this.threadCard.updateUnanchoredDrawer(unanchored);
   }
 
   private handlePromoteToMain(threadId: string): void {

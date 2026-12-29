@@ -89,7 +89,6 @@ describe('router URL parsing & storage LRU pruning', () => {
         t1: {
           id: 't1',
           anchor: { sourceTurnIndex: 0, exact: 'x', prefix: '', suffix: '' },
-          resolved: false,
           createdAt: updatedAt,
         },
       },

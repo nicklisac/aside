@@ -39,7 +39,6 @@ export interface InlineThreadRecord {
   id: string;
   anchor: TextQuoteSelector;
   quoteExcerpt?: string;
-  resolved: boolean;
   createdAt: number;
 }
 
@@ -47,7 +46,6 @@ export interface InlineThread {
   id: string;
   anchor: TextQuoteSelector | null;
   quoteExcerpt: string;
-  resolved: boolean;
   createdAt: number;
   messages: InlineMessage[];
   unanchored: boolean;
@@ -63,6 +61,8 @@ export interface ExtensionSettings {
 export interface ChatStorageEntry {
   updatedAt: number;
   threads: Record<string, InlineThreadRecord>;
+  /** Tombstones: thread IDs the user deleted, so hydration won't resurrect them from DOM turns. */
+  deleted?: string[];
 }
 
 export interface StorageSchema {
