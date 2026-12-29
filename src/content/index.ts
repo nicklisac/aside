@@ -56,6 +56,7 @@ class GeminiInlineController {
   private threadCard!: ThreadCard;
   private activeModelMsg: InlineMessage | null = null;
   private hydrateInFlight = false;
+  private hydrateQueued = false;
 
   async init(): Promise<void> {
     this.settings = await getSettings();
@@ -283,7 +284,12 @@ class GeminiInlineController {
       }
     }
 
-    if (this.hydrateInFlight) return;
+    if (this.hydrateInFlight) {
+      // Don't discard this pass: a briefly-rendered turn may only ever be
+      // seen here. Re-run once the current hydration completes.
+      this.hydrateQueued = true;
+      return;
+    }
     this.hydrateInFlight = true;
 
     try {
@@ -404,6 +410,10 @@ class GeminiInlineController {
       }
     } finally {
       this.hydrateInFlight = false;
+      if (this.hydrateQueued) {
+        this.hydrateQueued = false;
+        void this.hydrateFromDom();
+      }
     }
   }
 

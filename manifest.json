@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Aside",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Add Google Docs-style inline comment threads to gemini.google.com without losing your reading position.",
   "permissions": ["storage"],
   "host_permissions": ["https://gemini.google.com/*"],
