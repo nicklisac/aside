@@ -108,7 +108,7 @@ export class GeminiRouter {
    */
   ensureHistoryObserver(): void {
     const target =
-      selectors.query('scrollContainer') ??
+      selectors.findChatScroller() ??
       document.querySelector('main') ??
       document.body;
 

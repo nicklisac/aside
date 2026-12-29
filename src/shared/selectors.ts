@@ -238,6 +238,24 @@ export class SelectorRegistry {
   }
 
   /**
+   * Find the conversation scroller, preferring an `<infinite-scroller>` that
+   * actually contains turn containers (a bare `infinite-scroller` match can
+   * be the sidebar chat list instead).
+   */
+  findChatScroller(root: ParentNode = document): HTMLElement | null {
+    const scrollers = Array.from(
+      root.querySelectorAll<HTMLElement>('infinite-scroller'),
+    );
+    for (const el of scrollers) {
+      if (this.queryAll('turnContainer', el).length > 0) return el;
+    }
+    for (const el of scrollers) {
+      if (el.scrollHeight > el.clientHeight) return el;
+    }
+    return this.query<HTMLElement>('scrollContainer', root);
+  }
+
+  /**
    * Returns all visible (non-inline-hidden) model-response elements in DOM order.
    */
   getVisibleModelResponses(root: ParentNode = document): HTMLElement[] {

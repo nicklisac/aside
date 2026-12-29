@@ -34,6 +34,11 @@ import { SelectionPill } from './ui/selection-pill';
 import { ShadowHost } from './ui/shadow-host';
 import { ThreadCard, type DraftContext } from './ui/thread-card';
 
+type DomGroupMap = Map<
+  string,
+  { quoteExcerpt?: string; messages: InlineMessage[] }
+>;
+
 class GeminiInlineController {
   private settings: ExtensionSettings = { ...DEFAULT_SETTINGS };
   private readonly threads = new Map<string, InlineThread>();
@@ -56,7 +61,8 @@ class GeminiInlineController {
   private threadCard!: ThreadCard;
   private activeModelMsg: InlineMessage | null = null;
   private hydrateInFlight = false;
-  private hydrateQueued = false;
+  /** Groups captured by a sync pass while another hydration was in flight. */
+  private pendingDomGroups: DomGroupMap | null = null;
 
   async init(): Promise<void> {
     this.settings = await getSettings();
@@ -287,14 +293,55 @@ class GeminiInlineController {
 
     if (this.hydrateInFlight) {
       // Don't discard this pass: a briefly-rendered turn may only ever be
-      // seen here. Re-run once the current hydration completes.
-      this.hydrateQueued = true;
+      // seen here, and re-scanning later may find it already unmounted.
+      // Stash the captured groups and merge them when the current
+      // hydration completes.
+      this.stashDomGroups(domGroups);
       return;
     }
     this.hydrateInFlight = true;
-
     try {
-      const chatId = this.router.chatId;
+      let current: DomGroupMap | null = domGroups;
+      while (current) {
+        await this.mergeHydratedGroups(current, turns);
+        current = this.takeStashedDomGroups();
+      }
+    } finally {
+      this.hydrateInFlight = false;
+    }
+  }
+
+  private stashDomGroups(groups: DomGroupMap): void {
+    if (!this.pendingDomGroups) {
+      this.pendingDomGroups = new Map();
+    }
+    for (const [threadId, group] of groups) {
+      const existing = this.pendingDomGroups.get(threadId);
+      if (existing) {
+        existing.messages.push(...group.messages);
+        if (!existing.quoteExcerpt && group.quoteExcerpt) {
+          existing.quoteExcerpt = group.quoteExcerpt;
+        }
+      } else {
+        this.pendingDomGroups.set(threadId, {
+          quoteExcerpt: group.quoteExcerpt,
+          messages: [...group.messages],
+        });
+      }
+    }
+  }
+
+  private takeStashedDomGroups(): DomGroupMap | null {
+    const pending = this.pendingDomGroups;
+    this.pendingDomGroups = null;
+    return pending;
+  }
+
+  private async mergeHydratedGroups(
+    domGroups: DomGroupMap,
+    turns: HTMLElement[],
+  ): Promise<void> {
+    const chatId = this.router.chatId;
       const storedRecords: Record<string, InlineThreadRecord> = chatId
         ? await getChatThreads(chatId)
         : this.pendingUnsavedRecords;
@@ -307,11 +354,23 @@ class GeminiInlineController {
         const isStreamingNow = existing?.messages.some((m) => m.streaming);
 
         if (existing) {
-          if (!isStreamingNow && group.messages.length >= existing.messages.length) {
-            existing.messages = group.messages;
+          if (!isStreamingNow) {
+            // Accumulate instead of overwriting: virtualized windows may
+            // surface one exchange turn at a time, and each pass must
+            // keep the messages the previous pass found.
+            const merged = [...group.messages];
+            for (const m of existing.messages) {
+              const duplicate = merged.some(
+                (g) =>
+                  g.role === m.role &&
+                  (g.text ?? g.html ?? '') === (m.text ?? m.html ?? ''),
+              );
+              if (!duplicate) merged.push(m);
+            }
+            existing.messages = merged;
             // Backfill storage so DOM recovery is permanent for legacy
             // threads that predate message persistence.
-            if (group.messages.length > (stored?.messages?.length ?? 0)) {
+            if (merged.length > (stored?.messages?.length ?? 0)) {
               void this.persistThreadMessages(existing);
             }
           }
@@ -394,14 +453,20 @@ class GeminiInlineController {
       );
 
       if (domGroups.size === 0 && turns.length > 0) {
-        // Diagnose why no headers parsed: show what the first query looks like.
+        // Diagnose why no headers parsed: show any turn mentioning Inline.
         try {
-          const firstQuery = selectors.query('userQuery', turns[0]!);
+          const samples: string[] = [];
+          for (const turn of turns) {
+            const uq = selectors.query('userQuery', turn);
+            if (!uq) continue;
+            const text = selectors.extractUserQueryText(uq);
+            if (/Inline\s*#/i.test(text)) {
+              samples.push(JSON.stringify(text.slice(0, 200)));
+            }
+          }
           console.info(
-            '[Aside] No inline headers parsed. First user-query text:',
-            JSON.stringify(
-              firstQuery ? selectors.extractUserQueryText(firstQuery) : null,
-            )?.slice(0, 300),
+            `[Aside] No inline headers parsed (${samples.length} turn(s) mention 'Inline #'). Samples:`,
+            samples.slice(0, 3),
           );
         } catch {
           // Diagnostic only
@@ -414,13 +479,6 @@ class GeminiInlineController {
           { domGroups: domGroups.size, chatId },
         );
       }
-    } finally {
-      this.hydrateInFlight = false;
-      if (this.hydrateQueued) {
-        this.hydrateQueued = false;
-        void this.hydrateFromDom();
-      }
-    }
   }
 
   private handleAskInlineSelection(payload: DraftContext): void {
@@ -596,7 +654,7 @@ class GeminiInlineController {
     const thread = this.threads.get(threadId);
     if (!thread || thread.messages.length > 0) return;
 
-    const scroller = selectors.query<HTMLElement>('scrollContainer');
+    const scroller = selectors.findChatScroller();
     const getScroll = (): number =>
       scroller ? scroller.scrollTop : window.scrollY;
     const setScroll = (value: number): void => {
@@ -610,24 +668,40 @@ class GeminiInlineController {
       scroller
         ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
         : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-    const stepSize = (): number =>
-      Math.max(200, (scroller?.clientHeight ?? window.innerHeight) * 0.9);
+    const turnCount = (): number => selectors.findTurnContainers().length;
+    const hasMessages = (): boolean =>
+      (this.threads.get(threadId)?.messages.length ?? 0) > 0;
+    const settle = (ms: number): Promise<void> =>
+      new Promise((resolve) => window.setTimeout(resolve, ms));
 
     const start = getScroll();
     try {
-      for (const direction of [1, -1] as const) {
-        let pos = direction === 1 ? 0 : maxScroll();
-        for (let i = 0; i < 30; i++) {
-          setScroll(pos);
-          await new Promise((resolve) => window.setTimeout(resolve, 300));
-          await this.hydrateFromDom();
-          if ((this.threads.get(threadId)?.messages.length ?? 0) > 0) {
-            return;
-          }
-          if (direction === 1 && pos >= maxScroll()) break;
-          if (direction === -1 && pos <= 0) break;
-          pos = Math.max(0, Math.min(maxScroll(), pos + direction * stepSize()));
-        }
+      // Phase 1: dwell at the top so Gemini's history fetch can page in
+      // older turns. Stay until the turn count / scroll height stops
+      // growing (or a page budget is exhausted).
+      if (getScroll() !== 0) setScroll(0);
+      else if (scroller) {
+        // No scroll event fires when already at 0; nudge to force one.
+        scroller.scrollTop = 1;
+        scroller.scrollTop = 0;
+      }
+      for (let page = 0; page < 20 && !hasMessages(); page++) {
+        const before = { turns: turnCount(), height: scroller?.scrollHeight ?? 0 };
+        await settle(800);
+        await this.hydrateFromDom();
+        if (hasMessages()) return;
+        const after = { turns: turnCount(), height: scroller?.scrollHeight ?? 0 };
+        if (after.turns === before.turns && after.height === before.height) break;
+      }
+      if (hasMessages()) return;
+
+      // Phase 2: step through the conversation, hydrating each viewport.
+      // Newer turns can unmount as the window moves, so capture as we go.
+      const step = Math.max(200, (scroller?.clientHeight ?? window.innerHeight) * 0.8);
+      for (let pos = 0; pos <= maxScroll() && !hasMessages(); pos += step) {
+        setScroll(Math.min(pos, maxScroll()));
+        await settle(400);
+        await this.hydrateFromDom();
       }
     } finally {
       setScroll(start);

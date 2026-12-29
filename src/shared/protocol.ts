@@ -9,7 +9,7 @@ export const FOLLOWUP_ASIDE_INSTRUCTION =
  * Supports both initial quote headers and Follow-up headers.
  */
 export const INLINE_HEADER_RE =
-  /^\[Inline #([a-z0-9]{4,12})\s*\|\s*(?:"([^"]+)"|Follow-up)\]\s*([\s\S]*)$/i;
+  /^\[Inline #([a-z0-9]{4,12})\s*\|\s*(?:"([^"]*)"|“([^”]*)”|Follow-up)\]\s*([\s\S]*)$/i;
 
 const TRAILING_ASIDE_RE = /\n?\(Aside:[^\n]*\)\s*$/i;
 
@@ -94,12 +94,18 @@ export function parseInlinePrompt(rawText: string): ParsedInlinePrompt | null {
   const normalized = rawText.replace(/\r\n?/g, '\n').trim();
   let match = INLINE_HEADER_RE.exec(normalized);
   if (!match) {
-    // Gemini's history rendering may prefix the query with a "You said …"
-    // preview or duplicate the text. Fall back to locating the header
-    // anywhere in the extracted text.
-    const headerStart = normalized.search(/\[Inline #[a-z0-9]{4,12}\s*\|/i);
-    if (headerStart > 0) {
-      match = INLINE_HEADER_RE.exec(normalized.slice(headerStart));
+    // Gemini's history rendering may prefix the query with a truncated
+    // "You said …" preview and duplicate the text. Try every header
+    // occurrence, last first, so a truncated preview can't trap us.
+    const starts: number[] = [];
+    const headerRe = /\[Inline #[a-z0-9]{4,12}\s*\|/gi;
+    let hit: RegExpExecArray | null;
+    while ((hit = headerRe.exec(normalized)) !== null) {
+      starts.push(hit.index);
+    }
+    for (let i = starts.length - 1; i >= 0; i--) {
+      match = INLINE_HEADER_RE.exec(normalized.slice(starts[i]!));
+      if (match) break;
     }
   }
   if (!match) {
@@ -107,8 +113,8 @@ export function parseInlinePrompt(rawText: string): ParsedInlinePrompt | null {
   }
 
   const threadId = (match[1] ?? '').toLowerCase();
-  const quoteExcerpt = match[2];
-  const rawBody = match[3] ?? '';
+  const quoteExcerpt = match[2] ?? match[3];
+  const rawBody = match[4] ?? '';
   const cleanQuestion = stripAsideSuffix(rawBody);
 
   return {

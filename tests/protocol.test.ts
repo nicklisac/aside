@@ -78,6 +78,26 @@ describe('wire protocol', () => {
     });
   });
 
+  it('skips a truncated preview header and parses the complete one', () => {
+    const parsed = parseInlinePrompt(
+      'You said [Inline #ab12cd | "long quote…\n[Inline #ab12cd | "some term"] What is this?\n(Aside: Keep it short.)',
+    );
+    expect(parsed).toEqual({
+      threadId: 'ab12cd',
+      isFollowUp: false,
+      quoteExcerpt: 'some term',
+      cleanQuestion: 'What is this?',
+    });
+  });
+
+  it('parses curly-quoted headers', () => {
+    const parsed = parseInlinePrompt(
+      '[Inline #ab12cd | “some term”] What is this?\n(Aside: Keep it short.)',
+    );
+    expect(parsed?.quoteExcerpt).toBe('some term');
+    expect(parsed?.cleanQuestion).toBe('What is this?');
+  });
+
   it('preserves multi-line user questions while stripping trailing aside', () => {
     const raw =
       '[Inline #ab12cd | "some term"] First line of question.\r\nSecond line of question.\r\n(Aside: Keep it short.)';
