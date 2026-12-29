@@ -302,6 +302,15 @@ export class ThreadCard {
 
     this.bodyEl.innerHTML = '';
 
+    if (thread.messages.length === 0) {
+      // Restored from storage before the exchange turns rendered.
+      const hint = document.createElement('p');
+      hint.className = 'git-empty-hint';
+      hint.textContent =
+        "This aside's exchange hasn't rendered in the chat yet. Scroll to it and the Q&A will fill in here.";
+      this.bodyEl.appendChild(hint);
+    }
+
     for (const msg of thread.messages) {
       const wrap = document.createElement('div');
       wrap.className = 'git-msg';

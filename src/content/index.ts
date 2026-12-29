@@ -80,6 +80,9 @@ class GeminiInlineController {
       if (!thread) return;
       this.highlighter.setActiveThread(threadId);
       this.threadCard.openThread(thread, false);
+      // Re-check the DOM in case the exchange turns rendered but a
+      // mutation-triggered hydration was missed.
+      void this.hydrateFromDom();
     });
 
     this.selectionPill = new SelectionPill(
@@ -108,6 +111,7 @@ class GeminiInlineController {
         if (!thread) return;
         this.highlighter.setActiveThread(threadId);
         this.threadCard.openThread(thread, false);
+        void this.hydrateFromDom();
       },
       onCustomSizeChange: (size) => {
         void saveSettings({ customSize: size });
