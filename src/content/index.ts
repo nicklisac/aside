@@ -117,6 +117,7 @@ class GeminiInlineController {
       onCustomSizeChange: (size) => {
         void saveSettings({ customSize: size });
       },
+      onLoadHistoryFromChat: (threadId) => void this.handleLoadHistoryFromChat(threadId),
       getRangeForThread: (threadId) => this.highlighter.getRange(threadId),
       isBusy: () => this.transport.isBusy(),
     });
@@ -308,6 +309,11 @@ class GeminiInlineController {
         if (existing) {
           if (!isStreamingNow && group.messages.length >= existing.messages.length) {
             existing.messages = group.messages;
+            // Backfill storage so DOM recovery is permanent for legacy
+            // threads that predate message persistence.
+            if (group.messages.length > (stored?.messages?.length ?? 0)) {
+              void this.persistThreadMessages(existing);
+            }
           }
           if (!existing.anchor && stored?.anchor) {
             existing.anchor = stored.anchor;
@@ -559,6 +565,9 @@ class GeminiInlineController {
             this.activeModelMsg = null;
           }
           this.threadCard.updateThread(thread);
+          // sendQuestion() resolves before streaming finishes, so persist
+          // here — this is the only point where messages are complete.
+          void this.persistThreadMessages(thread);
         },
         onError: (err) => {
           modelMsg.streaming = false;
@@ -567,12 +576,62 @@ class GeminiInlineController {
             this.activeModelMsg = null;
           }
           this.threadCard.updateThread(thread);
+          void this.persistThreadMessages(thread);
         },
       });
     } catch {
       if (this.activeModelMsg === modelMsg) {
         this.activeModelMsg = null;
       }
+    }
+  }
+
+  /**
+   * Scroll the chat scroller in steps (bottom first, then top), hydrating as
+   * turns render, until the target thread's messages appear. Restores the
+   * original scroll position afterwards. Used for legacy threads whose
+   * messages were never persisted and whose turns are virtualized away.
+   */
+  private async handleLoadHistoryFromChat(threadId: string): Promise<void> {
+    const thread = this.threads.get(threadId);
+    if (!thread || thread.messages.length > 0) return;
+
+    const scroller = selectors.query<HTMLElement>('scrollContainer');
+    const getScroll = (): number =>
+      scroller ? scroller.scrollTop : window.scrollY;
+    const setScroll = (value: number): void => {
+      if (scroller) {
+        scroller.scrollTop = value;
+      } else {
+        window.scrollTo(0, value);
+      }
+    };
+    const maxScroll = (): number =>
+      scroller
+        ? Math.max(0, scroller.scrollHeight - scroller.clientHeight)
+        : Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const stepSize = (): number =>
+      Math.max(200, (scroller?.clientHeight ?? window.innerHeight) * 0.9);
+
+    const start = getScroll();
+    try {
+      for (const direction of [1, -1] as const) {
+        let pos = direction === 1 ? 0 : maxScroll();
+        for (let i = 0; i < 30; i++) {
+          setScroll(pos);
+          await new Promise((resolve) => window.setTimeout(resolve, 300));
+          await this.hydrateFromDom();
+          if ((this.threads.get(threadId)?.messages.length ?? 0) > 0) {
+            return;
+          }
+          if (direction === 1 && pos >= maxScroll()) break;
+          if (direction === -1 && pos <= 0) break;
+          pos = Math.max(0, Math.min(maxScroll(), pos + direction * stepSize()));
+        }
+      }
+    } finally {
+      setScroll(start);
+      this.threadCard.setHistoryLoading(false);
     }
   }
 

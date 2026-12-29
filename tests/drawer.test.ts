@@ -28,6 +28,7 @@ describe('unanchored drawer', () => {
       onRevealHiddenTurns: () => {},
       onClose: () => {},
       onOpenUnanchored: () => {},
+      onLoadHistoryFromChat: () => {},
       onCustomSizeChange: () => {},
       getRangeForThread: () => null,
       isBusy: () => false,

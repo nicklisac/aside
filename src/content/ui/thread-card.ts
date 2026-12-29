@@ -18,6 +18,7 @@ export interface ThreadCardCallbacks {
   onRevealHiddenTurns: () => void;
   onClose: () => void;
   onOpenUnanchored: (threadId: string) => void;
+  onLoadHistoryFromChat: (threadId: string) => void;
   onCustomSizeChange: (size: { width: number; height: number } | null) => void;
   getRangeForThread: (threadId: string) => Range | null;
   isBusy: () => boolean;
@@ -55,6 +56,8 @@ export class ThreadCard {
   private activeThread: InlineThread | null = null;
   private activeDraft: DraftContext | null = null;
   private isStreaming = false;
+  private loadHistoryBtnEl: HTMLButtonElement | null = null;
+  private historyLoading = false;
   private manualPosition = false;
   private dragState: {
     pointerId: number;
@@ -307,8 +310,22 @@ export class ThreadCard {
       const hint = document.createElement('p');
       hint.className = 'git-empty-hint';
       hint.textContent =
-        "This aside's exchange hasn't rendered in the chat yet. Scroll to it and the Q&A will fill in here.";
+        "This aside's exchange hasn't rendered in the chat yet.";
       this.bodyEl.appendChild(hint);
+
+      const loadBtn = document.createElement('button');
+      loadBtn.type = 'button';
+      loadBtn.className = 'git-btn-sm';
+      loadBtn.textContent = 'Load Q&A from chat';
+      loadBtn.addEventListener('click', () => {
+        this.setHistoryLoading(true);
+        this.callbacks.onLoadHistoryFromChat(thread.id);
+      });
+      this.bodyEl.appendChild(loadBtn);
+      this.loadHistoryBtnEl = loadBtn;
+      this.setHistoryLoading(this.historyLoading);
+    } else {
+      this.loadHistoryBtnEl = null;
     }
 
     for (const msg of thread.messages) {
@@ -465,6 +482,15 @@ export class ThreadCard {
       this.repositionRaf = null;
       this.positionCard();
     });
+  }
+
+  setHistoryLoading(loading: boolean): void {
+    this.historyLoading = loading;
+    if (!this.loadHistoryBtnEl) return;
+    this.loadHistoryBtnEl.disabled = loading;
+    this.loadHistoryBtnEl.textContent = loading
+      ? 'Searching chat history…'
+      : 'Load Q&A from chat';
   }
 
   /** Apply (or clear, when null) a user-dragged card size. */

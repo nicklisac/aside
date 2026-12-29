@@ -94,6 +94,9 @@ export class GeminiRouter {
     }
     this.historyObserver?.disconnect();
     this.historyObserver = null;
+    if (this.observedScroller) {
+      this.observedScroller.removeEventListener('scroll', this.handleScroll);
+    }
     this.observedScroller = null;
     this.navCleanup?.();
     this.navCleanup = null;
@@ -112,6 +115,9 @@ export class GeminiRouter {
     if (!target || target === this.observedScroller) return;
 
     this.historyObserver?.disconnect();
+    if (this.observedScroller) {
+      this.observedScroller.removeEventListener('scroll', this.handleScroll);
+    }
     this.observedScroller = target;
 
     this.historyObserver = new MutationObserver((mutations) => {
@@ -146,5 +152,19 @@ export class GeminiRouter {
       childList: true,
       subtree: true,
     });
+
+    // Turns can also render on scroll without a fresh childList batch
+    // (recycled nodes, replaced scroller). Hydrate on debounced scroll too.
+    target.addEventListener('scroll', this.handleScroll, { passive: true });
   }
+
+  private readonly handleScroll = (): void => {
+    if (this.mutateDebounceTimer !== null) {
+      window.clearTimeout(this.mutateDebounceTimer);
+    }
+    this.mutateDebounceTimer = window.setTimeout(() => {
+      this.mutateDebounceTimer = null;
+      this.callbacks?.onTurnsMutated();
+    }, 250);
+  };
 }
