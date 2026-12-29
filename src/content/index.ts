@@ -335,7 +335,8 @@ class GeminiInlineController {
           anchor: stored.anchor,
           quoteExcerpt: stored.quoteExcerpt ?? stored.anchor.exact ?? '',
           createdAt: stored.createdAt ?? Date.now(),
-          messages: [],
+          // Restored history; never resume a stale streaming state.
+          messages: (stored.messages ?? []).map((m) => ({ ...m, streaming: false })),
           unanchored: false,
         });
       }
@@ -354,6 +355,7 @@ class GeminiInlineController {
                 anchor: thread.anchor,
                 quoteExcerpt: thread.quoteExcerpt,
                 createdAt: thread.createdAt,
+                messages: thread.messages,
               });
             }
           }
@@ -470,6 +472,7 @@ class GeminiInlineController {
     this.threadCard.openThread(thread, false);
 
     await this.dispatchQuestion(thread, modelMsg, question, false);
+    await this.persistThreadMessages(thread);
   }
 
   private async handleSendFollowUp(
@@ -498,6 +501,25 @@ class GeminiInlineController {
 
     this.threadCard.updateThread(thread);
     await this.dispatchQuestion(thread, modelMsg, question, true);
+    await this.persistThreadMessages(thread);
+  }
+
+  /** Persist a thread's Q&A so history survives refresh without DOM turns. */
+  private async persistThreadMessages(thread: InlineThread): Promise<void> {
+    if (!thread.anchor) return;
+    const record: InlineThreadRecord = {
+      id: thread.id,
+      anchor: thread.anchor,
+      quoteExcerpt: thread.quoteExcerpt,
+      createdAt: thread.createdAt,
+      messages: thread.messages,
+    };
+    const chatId = this.router.chatId;
+    if (chatId) {
+      await saveThreadRecord(chatId, record);
+    } else {
+      this.pendingUnsavedRecords[thread.id] = record;
+    }
   }
 
   private async dispatchQuestion(
@@ -620,6 +642,7 @@ class GeminiInlineController {
 
     const isFollowUp = thread.messages.length > 2;
     await this.dispatchQuestion(thread, lastModel, lastUser.text ?? '', isFollowUp);
+    await this.persistThreadMessages(thread);
   }
 
   private async handleRevealHiddenTurns(): Promise<void> {

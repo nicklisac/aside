@@ -40,6 +40,8 @@ export interface InlineThreadRecord {
   anchor: TextQuoteSelector;
   quoteExcerpt?: string;
   createdAt: number;
+  /** Persisted Q&A so thread history survives refresh without DOM turns. */
+  messages?: InlineMessage[];
 }
 
 export interface InlineThread {
